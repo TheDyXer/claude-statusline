@@ -4,7 +4,8 @@
 # Usage in settings.json:
 #   pwsh -NoProfile -ExecutionPolicy Bypass -File C:/Users/<you>/.claude/statusline.ps1 [-Label NAME]
 #
-# Keep in step with statusline.py: tests/test_parity.py checks that both print identical output.
+# Keep in step with src/ (Rust) and statusline.py: tests/test_parity.py checks that all three
+# print identical output.
 param([string]$Label)
 
 $ErrorActionPreference = 'SilentlyContinue'
@@ -302,12 +303,15 @@ $parts.Add("${dim}advisor:$reset $val")
 # 4. Context window usage
 $cw = $data.context_window
 if ($cw -and $null -ne $cw.used_percentage) {
-    $pct = [math]::Round([double]$cw.used_percentage)
-    $seg = "${dim}Ctx:$reset $(Get-RawColor $pct)$pct%$reset"
+    $pct = [double]$cw.used_percentage
+    $tokens = ''
     if ($null -ne $cw.total_input_tokens -and $null -ne $cw.context_window_size -and [double]$cw.context_window_size -gt 0) {
-        $seg += " $dim($(Format-Tokens $cw.total_input_tokens)/$(Format-Tokens $cw.context_window_size))$reset"
+        # used_percentage can be relative to a smaller auto-compact window than context_window_size
+        $pct = [double]$cw.total_input_tokens / [double]$cw.context_window_size * 100
+        $tokens = " $dim($(Format-Tokens $cw.total_input_tokens)/$(Format-Tokens $cw.context_window_size))$reset"
     }
-    $parts.Add($seg)
+    $pct = [math]::Round($pct)
+    $parts.Add("${dim}Ctx:$reset $(Get-RawColor $pct)$pct%$reset$tokens")
 }
 
 # 5. Prompt cache: when it goes cold

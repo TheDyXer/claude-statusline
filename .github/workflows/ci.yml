@@ -1,0 +1,70 @@
+# Tests every version on every system. A version tag (v1.2.3) also publishes a release.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # `claude-statusline update` downloads claude-statusline-<asset>, so keep these names
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: windows-x86_64.exe }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, asset: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: linux-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: macos-aarch64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      RUST_EXE: dist/claude-statusline-${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - run: |
+          mkdir dist
+          cp target/${{ matrix.target }}/release/claude-statusline${{ runner.os == 'Windows' && '.exe' || '' }} "$RUST_EXE"
+          "$(command -v python3 || command -v python)" tests/test_parity.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      # `update` compares version numbers, so a wrong one would update forever or never
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

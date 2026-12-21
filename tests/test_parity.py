@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Parity test: statusline.ps1 and statusline.py must print byte-identical lines.
+"""Parity test: the Rust, Python and PowerShell versions must print byte-identical lines.
 
 Usage: python tests/test_parity.py [--show]
   --show  also print each rendered line with the color codes stripped
 
+Uses the newest Rust build in target/. Set RUST_EXE to pick another one.
 Uses pwsh if installed, otherwise Windows PowerShell. Set PS_EXE to pick one.
-Without any PowerShell, only the Python-side checks run.
+A version that isn't there is skipped.
 
 Every run points CLAUDE_CONFIG_DIR at a folder of test settings (empty by default), so the
 advisor part never depends on your real ~/.claude/settings.json.
@@ -19,10 +20,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PS1 = os.path.join(ROOT, 'statusline.ps1')
 PY = os.path.join(ROOT, 'statusline.py')
+RUST_BUILDS = [os.path.join(ROOT, 'target', profile, 'claude-statusline' + ('.exe' if os.name == 'nt' else ''))
+               for profile in ('release', 'debug')]
 
 N = 1790424000  # fixed "now" (2026-09-26 12:00 UTC)
 H, D = 3600, 86400
@@ -260,6 +264,10 @@ ADVISOR_CASES = [
                           tool_result('<local-command-stdout>Advisor set to Opus 5.5</local-command-stdout>'))),
     advisor('transcript half-written last line', user=setting('fable'),
             transcript=jl(reply('claude-opus-5-5')) + '{"type":"assistant","advisorModel":"claude-fab'),
+    advisor('transcript half an emoji', user=setting('fable'),
+            transcript=jl(reply('claude-opus-5-5')).replace('ok ✨', '\\ud83d')),
+    advisor('transcript reply without a model', user=setting('fable'),
+            transcript=jl(reply('claude-opus-5-5', message={'role': 'assistant'}))),
     advisor('transcript CRLF', user=setting('fable'), transcript=jl(reply('claude-opus-5-5')).replace('\n', '\r\n')),
     advisor('transcript window starts before entry', user=setting('fable'), transcript=window(-20)),
     advisor('transcript window starts at entry', user=setting('fable'), transcript=window(0)),
@@ -299,10 +307,11 @@ EXPECT_ADVISOR = {
     'transcript /advisor refused': 'none selected', 'transcript /advisor disabled keeps': 'Fable 5.1',
     'transcript /advisor weaker keeps': 'Fable 5.1', 'transcript /advisor for this session': 'Opus 5.5',
     'transcript /advisor this session only': 'Opus 5.5',
+    'transcript half an emoji': 'Opus 5.5', 'transcript reply without a model': 'Opus 5.5',
     'transcript env disable wins': 'off',
 }
 
-# Exact bytes, so both scripts can't be wrong the same way and still match
+# Exact bytes, so the versions can't all be wrong the same way and still match
 MODEL = f'{CYAN}Opus 5.5{R}{DIM} | {R}'
 NONE = f'\x1b[33mnone selected{R}'
 EXPECT = {
@@ -341,6 +350,8 @@ CACHE_CASES = [
 ]
 EXPECT_CACHE = {name: (part, color) for name, _, part, color in CACHE_CASES}
 EXPECT['cache warm 1h 47m left'] = f'{MODEL}{OFF_ADVISOR}{DIM}cache{R} \x1b[32m({clock(N + 2820)} · 47m){R}\n'
+EXPECT['ctx percent matches the tokens'] = f'{MODEL}{OFF_ADVISOR}{DIM}Ctx:{R} \x1b[32m9%{R} {DIM}(86.9k/1M){R}\n'
+EXPECT['half an emoji in another field'] = f'{MODEL}{DIM}advisor:{R} {NONE}\n'
 EXPECT['cache expired'] = f'{MODEL}{OFF_ADVISOR}{DIM}cache{R} \x1b[31mcold{R}\n'
 
 CASES = [
@@ -352,11 +363,18 @@ CASES = [
     ('invalid json', 'not json'),
     ('unicode model', json.dumps({'model': {'display_name': 'Ópus ✨'}})),
     *[(f'effort {lv}', full(effort={'level': lv})) for lv in ('low', 'medium', 'high', 'xhigh', 'max', 'turbo', 'High')],
-    ('ctx 49.6 tokens 999/1000', ctx(49.6, 999, 1000)),
-    ('ctx 79.4 tokens 15550/1M', ctx(79.4, 15550, 1000000)),
-    ('ctx 80 tokens 1.25M/1M', ctx(80, 1250000, 1000000)),
-    ('ctx 23.5 round-half-even', ctx(23.5, 999999, 200000)),
-    ('ctx 24.5 round-half-even', ctx(24.5, 1000, 200000)),
+    ('half an emoji in another field', json.dumps({'model': {'display_name': 'Opus 5.5'}, 'session_name': 'a \ud83d'})),
+    ('ctx tokens 999/1000', ctx(49.6, 999, 1000)),
+    ('ctx tokens 15550/1M', ctx(79.4, 15550, 1000000)),
+    ('ctx tokens 1.25M/1M', ctx(80, 1250000, 1000000)),
+    ('ctx tokens 999999/200k', ctx(23.5, 999999, 200000)),
+    ('ctx tokens 1000/200k', ctx(24.5, 1000, 200000)),
+    ('ctx percent matches the tokens', ctx(22, 86999, 1000000)),
+    ('ctx 49.6 rounds up to yellow', ctx(49.6)),
+    ('ctx 79.4 stays yellow', ctx(79.4)),
+    ('ctx 80 red', ctx(80)),
+    ('ctx 23.5 round-half-even', ctx(23.5)),
+    ('ctx 24.5 round-half-even', ctx(24.5)),
     ('ctx size 0', ctx(10, 500, 0)),
     ('ctx tokens null', ctx(10)),
     ('5h grace raw green', limits({'used_percentage': 3, 'resets_at': N + 18000 - 300})),
@@ -384,7 +402,7 @@ CASES = [
 CASES += [(name, payload) for name, payload, _, _ in CACHE_CASES]
 CASES = [(name, payload, {}) for name, payload in CASES] + ADVISOR_CASES
 
-# Expected colors, so the test catches both scripts being wrong in the same way.
+# Expected colors, so the test catches all versions being wrong in the same way.
 COLOR_NAMES = {'32': 'green', '33': 'yellow', '31': 'red', '34': 'blue', '94': 'bright-blue',
                '35': 'magenta', '1;95': 'bold-bright-magenta', '1;36': 'bold-cyan', '90': 'gray'}
 EXPECTED_COLORS = {
@@ -397,8 +415,9 @@ EXPECTED_COLORS = {
     'effort low': ['effort plain'], 'effort medium': ['effort blue'], 'effort high': ['effort bright-blue'],
     'effort xhigh': ['effort magenta'], 'effort max': ['effort bold-bright-magenta'],
     'effort turbo': ['effort plain'], 'effort High': ['effort bright-blue'],
-    'ctx 49.6 tokens 999/1000': ['ctx yellow'], 'ctx 79.4 tokens 15550/1M': ['ctx yellow'],
-    'ctx 80 tokens 1.25M/1M': ['ctx red'], 'ctx 23.5 round-half-even': ['ctx green'],
+    'ctx 49.6 rounds up to yellow': ['ctx yellow'], 'ctx 79.4 stays yellow': ['ctx yellow'],
+    'ctx 80 red': ['ctx red'], 'ctx 23.5 round-half-even': ['ctx green'],
+    'ctx tokens 1.25M/1M': ['ctx red'],
     '5h grace raw green': ['5h green'], '5h grace raw yellow': ['5h yellow'],
     '5h pace yellow': ['5h yellow'], '5h pace red': ['5h red'], '5h pace green at 75%': ['5h green'],
     '5h 90 always red': ['5h red'], '5h 89.5 rounds to 90': ['5h red'], '5h no resets_at': ['5h yellow'],
@@ -443,7 +462,14 @@ def main():
     ps_exe = os.environ.get('PS_EXE') or shutil.which('pwsh') or shutil.which('powershell')
     ps_cmd = [ps_exe, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', PS1] if ps_exe else None
     py_cmd = [sys.executable, PY]
-    print(f'python: {sys.executable}\npowershell: {ps_exe or "not found (parity checks skipped)"}\n')
+    rust_exe = os.environ.get('RUST_EXE') or max(filter(os.path.exists, RUST_BUILDS), key=os.path.getmtime, default=None)
+    others = {}  # name: (command, label option)
+    if rust_exe:
+        others['rust'] = [os.path.abspath(rust_exe)], '--label'
+    if ps_cmd:
+        others['ps1'] = ps_cmd, '-Label'
+    print(f'python: {sys.executable}\nrust: {rust_exe or "no build found (skipped)"}\n'
+          f'powershell: {ps_exe or "not found (skipped)"}\n')
 
     failures = 0
     total = 0
@@ -456,12 +482,17 @@ def main():
         if not ok:
             print(detail)
 
-    for name, payload, extra_env in CASES:
-        b = run(py_cmd, payload, extra_env)
-        if ps_cmd:
-            a = run(ps_cmd, payload, extra_env)
+    def run_all(case):
+        _, payload, extra_env = case
+        return run(py_cmd, payload, extra_env), {v: run(cmd, payload, extra_env) for v, (cmd, _) in others.items()}
+
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(run_all, CASES))
+
+    for (name, _, _), (b, outputs) in zip(CASES, results):
+        for version, a in outputs.items():
             ok = a == b and b.endswith(b'\n') and b.count(b'\n') == 1
-            check(f'parity: {name}', ok, f'      ps1: {a!r}\n      py : {b!r}', strip(b))
+            check(f'parity {version}: {name}', ok, f'      {version}: {a!r}\n      py: {b!r}', strip(b))
         if name in EXPECTED_COLORS:
             got = colors_in(b.decode('utf-8'))
             missing = [c for c in EXPECTED_COLORS[name] if c not in got]
@@ -492,9 +523,9 @@ def main():
         want = (f'{BADGE} {plain}' if plain else BADGE) + '\n'
         got_py = run(py_cmd + ['--label', 'work'], payload).decode('utf-8')
         check(f'badge py: {name}', got_py == want, f'      want: {want!r}\n      got : {got_py!r}', strip(got_py.encode()))
-        if ps_cmd:
-            got_ps = run(ps_cmd + ['-Label', 'work'], payload).decode('utf-8')
-            check(f'badge ps1: {name}', got_ps == want, f'      want: {want!r}\n      got : {got_ps!r}', strip(got_ps.encode()))
+        for version, (cmd, label_option) in others.items():
+            got = run(cmd + [label_option, 'work'], payload).decode('utf-8')
+            check(f'badge {version}: {name}', got == want, f'      want: {want!r}\n      got : {got!r}', strip(got.encode()))
 
     print(f'\n{total - failures}/{total} passed')
     sys.exit(1 if failures else 0)

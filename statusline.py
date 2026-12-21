@@ -6,7 +6,8 @@ https://github.com/TheDyXer/claude-statusline
 Usage in settings.json:
   python3 /home/<you>/.claude/statusline.py [--label NAME]
 
-Keep in step with statusline.ps1: tests/test_parity.py checks that both print identical output.
+Keep in step with src/ (Rust) and statusline.ps1: tests/test_parity.py checks that all three
+print identical output.
 """
 import argparse
 import json
@@ -307,12 +308,15 @@ def build(data, label):
     # 4. Context window usage
     cw = data.get('context_window')
     if isinstance(cw, dict) and cw.get('used_percentage') is not None:
-        pct = round(float(cw['used_percentage']))
-        seg = f'{DIM}Ctx:{RESET} {raw_color(pct)}{pct}%{RESET}'
+        pct = float(cw['used_percentage'])
+        tokens = ''
         used, total = cw.get('total_input_tokens'), cw.get('context_window_size')
         if used is not None and total is not None and float(total) > 0:
-            seg += f' {DIM}({format_tokens(used)}/{format_tokens(total)}){RESET}'
-        parts.append(seg)
+            # used_percentage can be relative to a smaller auto-compact window than context_window_size
+            pct = float(used) / float(total) * 100
+            tokens = f' {DIM}({format_tokens(used)}/{format_tokens(total)}){RESET}'
+        pct = round(pct)
+        parts.append(f'{DIM}Ctx:{RESET} {raw_color(pct)}{pct}%{RESET}{tokens}')
 
     # 5. Prompt cache: when it goes cold
     seg = format_cache(data.get('prompt_cache'))
