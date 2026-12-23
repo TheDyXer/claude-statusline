@@ -518,6 +518,44 @@ def main():
     check('cache placement', 'Ctx: 8% (15.5k/200k) | cache (' in line and ' · 47m) | 5h 62%' in line,
           f'      got: {line}', line)
 
+    # weekly-usage.txt: one line per change. The newest reply wins, so an idle session can't put
+    # its old number back, but a real drop counts.
+    week, later = N + 3 * D, N + 10 * D
+    first, rise, drop = f'{N} 41.0 {week}', f'{N + 60} 98.5 {week}', f'{N + 90} 20.0 {week}'
+    steps = [  # (what, reply time after N, used, resets_at, lines in the file afterwards)
+        ('first number', 0, 41, week, [first]),
+        ('same number', 30, 41, week, [first]),
+        ('rise', 60, 98.5, week, [first, rise]),
+        ('idle session', 50, 97, week, [first, rise]),
+        ('last week', -D, 99, N - 4 * D, [first, rise]),
+        ('drop', 90, 20, week, [first, rise, drop]),
+        ('idle session after a drop', 60, 98.5, week, [first, rise, drop]),
+        ('no reply time', None, 99, week, [first, rise, drop]),
+        ('no reset time', 120, 99, None, [first, rise, drop]),
+        ('new week starts over', 180, 2, later, [f'{N + 180} 2.0 {later}']),
+        ('subagents after the last reply', 180, 3, later, [f'{N + 180} 2.0 {later}', f'{N + 180} 3.0 {later}']),
+        ('damaged file starts over', 180, 3, later, [f'{N + 180} 3.0 {later}']),
+    ]
+    for version, cmd in {'py': py_cmd, **{v: cmd for v, (cmd, _) in others.items()}}.items():
+        path = os.path.join(TMP, f'week-{version}', 'weekly-usage.txt')
+        os.makedirs(os.path.dirname(path))
+        for what, reply_at, used, resets_at, want in steps:
+            if what.startswith('damaged'):
+                with open(path, 'w') as f:
+                    f.write('half a li')
+            payload = {'rate_limits': {'seven_day': {'used_percentage': used, 'resets_at': resets_at}}}
+            if reply_at is not None:
+                payload['prompt_cache'] = warm(3600 + reply_at)
+            run(cmd, json.dumps(payload), {'CLAUDE_CONFIG_DIR': os.path.dirname(path)})
+            try:
+                with open(path, encoding='utf-8', newline='') as f:
+                    got = f.read()
+            except OSError as e:
+                got = str(e)
+            check(f'weekly file {version}: {what}', got == ''.join(w + '\n' for w in want),
+                  f'      want: {want!r}\n      got : {got!r}', got)
+    check('missing config folder stays missing', not os.path.exists(NO_CONFIG), f'      {NO_CONFIG} exists', '')
+
     for name, payload in (('badge + full payload', CASES[0][1]), ('badge alone', '{}')):
         plain = run(py_cmd, payload).decode('utf-8').rstrip('\n')
         want = (f'{BADGE} {plain}' if plain else BADGE) + '\n'

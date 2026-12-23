@@ -167,6 +167,14 @@ fn kept_advisor(line: &str) -> Option<&str> {
     rest.starts_with(" until").then_some(name)
 }
 
+/// Claude Code's config folder.
+pub fn config_dir() -> Option<PathBuf> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    config
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".claude")))
+}
+
 /// advisorModel in Claude Code's settings order.
 /// The first file that has the key decides, even if its value is null.
 fn from_settings(input: &Input) -> Option<String> {
@@ -176,11 +184,7 @@ fn from_settings(input: &Input) -> Option<String> {
         folders.push((project.clone(), "settings.local.json"));
         folders.push((project, "settings.json"));
     }
-    let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
-    let config = config
-        .map(PathBuf::from)
-        .or_else(|| Some(std::env::home_dir()?.join(".claude")));
-    folders.extend(config.map(|config| (config, "settings.json")));
+    folders.extend(config_dir().map(|config| (config, "settings.json")));
 
     let value = folders.iter().find_map(|(folder, name)| {
         let json = std::fs::read(folder.join(name)).ok()?;

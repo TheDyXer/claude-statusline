@@ -1,6 +1,6 @@
 [package]
 name = "claude-statusline"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "A status line for Claude Code with pace-aware usage limits"
 license = "MIT"

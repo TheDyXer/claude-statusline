@@ -9,6 +9,7 @@
 
 mod advisor;
 mod update;
+mod week;
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -238,10 +239,11 @@ fn print_line(label: Option<&str>) {
         .unwrap_or_else(|| Local::now().timestamp());
     let mut json = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut json);
-    let input = serde_json::from_slice(&json).unwrap_or_default();
+    let input: Input = serde_json::from_slice(&json).unwrap_or_default();
     let line = build(&input, label, now) + "\n";
     // Claude Code may stop listening when a newer refresh starts; that's not an error
     let _ = std::io::stdout().write_all(line.as_bytes());
+    week::save(&input);
 }
 
 fn main() -> ExitCode {

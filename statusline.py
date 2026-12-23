@@ -226,6 +226,11 @@ def session_advisor(data):
     return advisor_setting(data)
 
 
+def config_dir():
+    """Claude Code's config folder."""
+    return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
+
+
 def advisor_setting(data):
     """advisorModel in Claude Code's settings order; None means off.
 
@@ -237,8 +242,7 @@ def advisor_setting(data):
     if isinstance(project, str) and project:
         paths += [os.path.join(project, '.claude', 'settings.local.json'),
                   os.path.join(project, '.claude', 'settings.json')]
-    config = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
-    paths.append(os.path.join(config, 'settings.json'))
+    paths.append(os.path.join(config_dir(), 'settings.json'))
     for path in paths:
         settings = read_settings_file(path)
         if settings is None or 'advisorModel' not in settings:
@@ -338,6 +342,40 @@ def build(data, label):
     return line
 
 
+def save_week(data):
+    """Add the weekly limit to weekly-usage.txt in the config folder when it has changed.
+
+    One line per change: time of the reply, percent used, reset time (unix seconds). The newest
+    reply of any session wins: idle sessions keep reporting the number from their last one, and
+    Anthropic can lower the usage in the middle of a week. Errors are ignored: the status line
+    matters more.
+    """
+    try:
+        limit, cache = data['rate_limits']['seven_day'], data['prompt_cache']
+        used, resets_at = f'{float(limit["used_percentage"]):.1f}', int(math.floor(float(limit['resets_at'])))
+        ttl = TTL.fullmatch(cache['ttl'])
+        # every reply renews the prompt cache
+        reply_at = int(math.floor(cache['expires_at'])) - int(ttl[1]) * TTL_UNITS[ttl[2]]
+        path = os.path.join(config_dir(), 'weekly-usage.txt')
+        mode = 'w'
+        try:
+            with open(path, encoding='utf-8') as f:
+                fields = f.read().splitlines()[-1].split(' ')
+            last_reply, last_used, last_reset = int(fields[0]), float(fields[1]), int(fields[2])
+        except (FileNotFoundError, IndexError, ValueError):
+            pass  # no file yet, or a damaged one: start over
+        else:
+            # reset times less than an hour apart belong to the same week
+            same_week = abs(resets_at - last_reset) < 3600
+            if (reply_at, float(used)) <= (last_reply, last_used) or same_week and float(used) == last_used:
+                return
+            mode = 'a' if same_week else 'w'
+        with open(path, mode, encoding='utf-8', newline='\n') as f:
+            f.write(f'{reply_at} {used} {resets_at}\n')
+    except Exception:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--label')
@@ -346,9 +384,11 @@ def main():
         data = json.loads(sys.stdin.buffer.read().decode('utf-8'))
     except Exception:
         data = None
-    line = build(data if isinstance(data, dict) else {}, args.label)
+    data = data if isinstance(data, dict) else {}
+    line = build(data, args.label)
     sys.stdout.buffer.write((line + '\n').encode('utf-8'))
     sys.stdout.buffer.flush()
+    save_week(data)
 
 
 if __name__ == '__main__':
