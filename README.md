@@ -26,7 +26,7 @@ Paste this into Claude Code:
 Install the status line from https://github.com/TheDyXer/claude-statusline for me:
 
 1. Version: Rust program
-   (If this says Python or PowerShell instead, download statusline.py or statusline.ps1 from https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/ in step 2, and read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt in my Claude config folder, and print one line.)
+   (If this says Python or PowerShell instead, download statusline.py or statusline.ps1 from https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/ in step 2, and read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line.)
 2. Download the file for this machine from https://github.com/TheDyXer/claude-statusline/releases/latest/download/ into my Claude config folder (~/.claude, which is %USERPROFILE%\.claude on Windows). Save it as claude-statusline (claude-statusline.exe on Windows), and make it executable on macOS and Linux.
    - Windows: claude-statusline-windows-x86_64.exe
    - macOS: claude-statusline-macos-aarch64 (Apple silicon) or claude-statusline-macos-x86_64 (Intel)
@@ -122,7 +122,7 @@ Update my Claude Code status line from https://github.com/TheDyXer/claude-status
 2. Download the latest version of that same script:
    https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/statusline.py
    https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/statusline.ps1
-   Read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt in my Claude config folder, and print one line.
+   Read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line.
 3. Compare it with my current copy. If they're identical, tell me it's already up to date and stop. Otherwise, summarize what changed in a few lines. If my copy has edits that look like my own customizations rather than an older version, list them and ask me before continuing.
 4. Back up my current script next to it as <name>.bak, then replace it. Don't change settings.json.
 5. Run the command from settings.json with {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}} piped in, and show me the result.
@@ -175,16 +175,16 @@ Sometimes `/advisor` saves a new choice but says the current conversation keeps 
 
 The transcript format and the `/advisor` messages come from Claude Code 2.1.288. If a later version changes them, the status line falls back to the settings files, and the tests (`tests/test_parity.py`) show what broke.
 
-### The weekly usage file
+### The usage files
 
-Each time the weekly limit changes, the status line adds a line to `weekly-usage.txt` in `~/.claude` (or the folder in `CLAUDE_CONFIG_DIR`), so other programs can show it or work out your pace. A line holds the time of the reply it came with, the percent used and the reset time (both times in unix seconds), and nothing else:
+Each time the weekly limit changes, the status line adds a line to `weekly-usage.txt` in `~/.claude` (or the folder in `CLAUDE_CONFIG_DIR`), so other programs, such as [claude-meter](https://github.com/TheDyXer/claude-meter), can show it or work out your pace. If your plan has a 5-hour limit, `five-hour-usage.txt` does the same for that one. A line holds the time of the reply it came with, the percent used and the reset time (both times in unix seconds), and nothing else:
 
 ```text
 1790424000 41.0 1790683200
 1790425830 42.0 1790683200
 ```
 
-The newest reply of any session wins, so an idle session can't put its old number back. The file starts over every week and never leaves your computer.
+The newest reply of any session wins, so an idle session can't put its old number back. Each file starts over when its limit resets, and never leaves your computer.
 
 ## How pace colors work
 

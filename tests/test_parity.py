@@ -12,6 +12,7 @@ Every run points CLAUDE_CONFIG_DIR at a folder of test settings (empty by defaul
 advisor part never depends on your real ~/.claude/settings.json.
 """
 import atexit
+import itertools
 import json
 import os
 import re
@@ -518,7 +519,7 @@ def main():
     check('cache placement', 'Ctx: 8% (15.5k/200k) | cache (' in line and ' · 47m) | 5h 62%' in line,
           f'      got: {line}', line)
 
-    # weekly-usage.txt: one line per change. The newest reply wins, so an idle session can't put
+    # weekly-usage.txt and five-hour-usage.txt: one line per change. The newest reply wins, so an idle session can't put
     # its old number back, but a real drop counts.
     week, later = N + 3 * D, N + 10 * D
     first, rise, drop = f'{N} 41.0 {week}', f'{N + 60} 98.5 {week}', f'{N + 90} 20.0 {week}'
@@ -536,14 +537,16 @@ def main():
         ('subagents after the last reply', 180, 3, later, [f'{N + 180} 2.0 {later}', f'{N + 180} 3.0 {later}']),
         ('damaged file starts over', 180, 3, later, [f'{N + 180} 3.0 {later}']),
     ]
-    for version, cmd in {'py': py_cmd, **{v: cmd for v, (cmd, _) in others.items()}}.items():
-        path = os.path.join(TMP, f'week-{version}', 'weekly-usage.txt')
+    limit_files = {'seven_day': 'weekly-usage.txt', 'five_hour': 'five-hour-usage.txt'}
+    for (version, cmd), (limit, name) in itertools.product(
+            {'py': py_cmd, **{v: cmd for v, (cmd, _) in others.items()}}.items(), limit_files.items()):
+        path = os.path.join(TMP, f'{limit}-{version}', name)
         os.makedirs(os.path.dirname(path))
         for what, reply_at, used, resets_at, want in steps:
             if what.startswith('damaged'):
                 with open(path, 'w') as f:
                     f.write('half a li')
-            payload = {'rate_limits': {'seven_day': {'used_percentage': used, 'resets_at': resets_at}}}
+            payload = {'rate_limits': {limit: {'used_percentage': used, 'resets_at': resets_at}}}
             if reply_at is not None:
                 payload['prompt_cache'] = warm(3600 + reply_at)
             run(cmd, json.dumps(payload), {'CLAUDE_CONFIG_DIR': os.path.dirname(path)})
@@ -552,8 +555,10 @@ def main():
                     got = f.read()
             except OSError as e:
                 got = str(e)
-            check(f'weekly file {version}: {what}', got == ''.join(w + '\n' for w in want),
+            check(f'{name} {version}: {what}', got == ''.join(w + '\n' for w in want),
                   f'      want: {want!r}\n      got : {got!r}', got)
+        only = os.listdir(os.path.dirname(path))
+        check(f'{name} {version}: no file for a limit the plan lacks', only == [name], f'      got: {only}', '')
     check('missing config folder stays missing', not os.path.exists(NO_CONFIG), f'      {NO_CONFIG} exists', '')
 
     for name, payload in (('badge + full payload', CASES[0][1]), ('badge alone', '{}')):

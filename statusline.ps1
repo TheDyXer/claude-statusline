@@ -280,13 +280,13 @@ function Format-Limit {
     return $seg
 }
 
-# Add the weekly limit to weekly-usage.txt in the config folder when it has changed.
+# Add a limit to its file in the config folder when it has changed.
 # One line per change: time of the reply, percent used, reset time (unix seconds). The newest
 # reply of any session wins: idle sessions keep reporting the number from their last one, and
 # Anthropic can lower the usage in the middle of a week. Errors are ignored: the status line
 # matters more.
-function Save-Week {
-    param($Limit, $Cache)
+function Save-Limit {
+    param($Limit, $Cache, [string]$File)
     if (-not $Limit -or $null -eq $Limit.used_percentage -or -not $Limit.resets_at -or -not $Cache.expires_at) { return }
     if ($Cache.ttl -isnot [string] -or $Cache.ttl -cnotmatch '^([0-9]+)([smh])\z') { return }
     try {
@@ -295,17 +295,17 @@ function Save-Week {
         $usedText = ([double]$Limit.used_percentage).ToString('0.0', $inv)
         $used = [double]::Parse($usedText, $inv)
         $resetsAt = [int64][math]::Floor([double]$Limit.resets_at)
-        $path = [System.IO.Path]::Combine((Get-ConfigDir), 'weekly-usage.txt')
+        $path = [System.IO.Path]::Combine((Get-ConfigDir), $File)
         $line = "$replyAt $usedText $resetsAt`n"
         $last = if ([System.IO.File]::Exists($path)) { @([System.IO.File]::ReadAllLines($path))[-1] }
         # no match: no file yet, or a damaged one, so start over
         if ($last -match '^([0-9]+) ([0-9.]+) ([0-9]+)$') {
             $lastReply = [int64]$Matches[1]
             $lastUsed = [double]::Parse($Matches[2], $inv)
-            # reset times less than an hour apart belong to the same week
-            $sameWeek = [math]::Abs($resetsAt - [int64]$Matches[3]) -lt 3600
+            # reset times less than an hour apart belong to the same window
+            $sameWindow = [math]::Abs($resetsAt - [int64]$Matches[3]) -lt 3600
             if ($replyAt -lt $lastReply -or ($replyAt -eq $lastReply -and $used -le $lastUsed)) { return }
-            if ($sameWeek) {
+            if ($sameWindow) {
                 if ($used -ne $lastUsed) { [System.IO.File]::AppendAllText($path, $line, $utf8) }
                 return
             }
@@ -378,4 +378,5 @@ $out = [Console]::OpenStandardOutput()
 $out.Write($bytes, 0, $bytes.Length)
 $out.Flush()
 
-Save-Week -Limit $rl.seven_day -Cache $data.prompt_cache
+Save-Limit -Limit $rl.seven_day -Cache $data.prompt_cache -File 'weekly-usage.txt'
+Save-Limit -Limit $rl.five_hour -Cache $data.prompt_cache -File 'five-hour-usage.txt'

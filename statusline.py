@@ -342,8 +342,8 @@ def build(data, label):
     return line
 
 
-def save_week(data):
-    """Add the weekly limit to weekly-usage.txt in the config folder when it has changed.
+def save_limit(data, name, file):
+    """Add a limit to its file in the config folder when it has changed.
 
     One line per change: time of the reply, percent used, reset time (unix seconds). The newest
     reply of any session wins: idle sessions keep reporting the number from their last one, and
@@ -351,12 +351,12 @@ def save_week(data):
     matters more.
     """
     try:
-        limit, cache = data['rate_limits']['seven_day'], data['prompt_cache']
+        limit, cache = data['rate_limits'][name], data['prompt_cache']
         used, resets_at = f'{float(limit["used_percentage"]):.1f}', int(math.floor(float(limit['resets_at'])))
         ttl = TTL.fullmatch(cache['ttl'])
         # every reply renews the prompt cache
         reply_at = int(math.floor(cache['expires_at'])) - int(ttl[1]) * TTL_UNITS[ttl[2]]
-        path = os.path.join(config_dir(), 'weekly-usage.txt')
+        path = os.path.join(config_dir(), file)
         mode = 'w'
         try:
             with open(path, encoding='utf-8') as f:
@@ -365,11 +365,11 @@ def save_week(data):
         except (FileNotFoundError, IndexError, ValueError):
             pass  # no file yet, or a damaged one: start over
         else:
-            # reset times less than an hour apart belong to the same week
-            same_week = abs(resets_at - last_reset) < 3600
-            if (reply_at, float(used)) <= (last_reply, last_used) or same_week and float(used) == last_used:
+            # reset times less than an hour apart belong to the same window
+            same_window = abs(resets_at - last_reset) < 3600
+            if (reply_at, float(used)) <= (last_reply, last_used) or same_window and float(used) == last_used:
                 return
-            mode = 'a' if same_week else 'w'
+            mode = 'a' if same_window else 'w'
         with open(path, mode, encoding='utf-8', newline='\n') as f:
             f.write(f'{reply_at} {used} {resets_at}\n')
     except Exception:
@@ -388,7 +388,8 @@ def main():
     line = build(data, args.label)
     sys.stdout.buffer.write((line + '\n').encode('utf-8'))
     sys.stdout.buffer.flush()
-    save_week(data)
+    save_limit(data, 'seven_day', 'weekly-usage.txt')
+    save_limit(data, 'five_hour', 'five-hour-usage.txt')
 
 
 if __name__ == '__main__':
