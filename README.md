@@ -119,16 +119,24 @@ It downloads the latest release with `curl` and checks that it runs before repla
 Update my Claude Code status line from https://github.com/TheDyXer/claude-statusline:
 
 1. Read the "statusLine" command in my ~/.claude/settings.json (%USERPROFILE%\.claude on Windows). Note which script it runs (statusline.py or statusline.ps1) and any --label / -Label. If it runs claude-statusline, run that program with "update" instead and stop. If it runs none of these, stop and tell me to use the install prompt.
-2. Download the latest version of that same script:
+2. Download the latest version of that same script to a temporary folder and compare it with my current copy:
    https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/statusline.py
    https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/statusline.ps1
-   Read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line.
-3. Compare it with my current copy. If they're identical, tell me it's already up to date and stop. Otherwise, summarize what changed in a few lines. If my copy has edits that look like my own customizations rather than an older version, list them and ask me before continuing.
-4. Back up my current script next to it as <name>.bak, then replace it. Don't change settings.json.
-5. Run the command from settings.json with {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}} piped in, and show me the result.
+   If my copy has edits that look like my own customizations rather than an older version, list them and ask me before continuing.
+3. If it runs statusline.py, move me to the Rust program. It prints the same line, faster and without Python:
+   - Download the file for this machine from https://github.com/TheDyXer/claude-statusline/releases/latest/download/ into the folder settings.json is in. Save it as claude-statusline (claude-statusline.exe on Windows), and make it executable on macOS and Linux.
+     Windows: claude-statusline-windows-x86_64.exe
+     macOS: claude-statusline-macos-aarch64 (Apple silicon) or claude-statusline-macos-x86_64 (Intel)
+     Linux: claude-statusline-linux-x86_64 or claude-statusline-linux-aarch64
+   - Test it before changing anything: pipe in {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}}, with --label NAME if I had a label. It should print my label, the model, the advisor and "Ctx: 12% (24k/200k)". If there's no file for this machine or it doesn't work, change nothing and do step 4 instead.
+   - Back up settings.json, then change only "command" in "statusLine" to <full path to>/claude-statusline (with .exe on Windows), with forward slashes and the same --label NAME. Keep everything else.
+   - Leave statusline.py where it is, so I can go back. Show me the test result, the old command and the new one, and tell me that "claude-statusline update" updates it from now on. Then stop.
+4. If it runs statusline.ps1: if my copy is identical to the latest one, tell me it's already up to date and stop. Otherwise, read the new one before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line. Summarize what changed in a few lines. Back up my current script next to it as <name>.bak, then replace it. Don't change settings.json. Run its command with the same JSON as in step 3 piped in, and show me the result.
 ```
 
-Your settings and badge label stay as they are. If you've edited the script yourself, the prompt asks before replacing your edits, and the old copy is kept as a `.bak` file.
+This moves `statusline.py` to the Rust program and updates `statusline.ps1` in place. To stay on Python, add "Keep the Python script and update it as in step 4" to the end of the prompt.
+
+Your badge label and other settings stay as they are, and your old script is kept. If you've edited the script yourself, the prompt asks before replacing your edits.
 
 ## What it shows
 
