@@ -42,7 +42,7 @@ ALIASES = ('fable', 'opus', 'sonnet', 'haiku')
 MODEL_ID = re.compile(r'claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-[0-9]{8})?')
 
 # How much of the session transcript to read, from the end
-TAIL_BYTES = 2 * 1024 * 1024
+TAIL_BYTES = 16 * 1024 * 1024
 COMMAND_OUTPUT = '<local-command-stdout>'
 ADVISOR_OUTPUT = COMMAND_OUTPUT + 'Advisor '
 KEEPS = re.compile(r'keeps (.+?) as its advisor(?: model)? until')
@@ -170,31 +170,39 @@ def transcript_advisor(path):
     """The advisor this session last used, from its transcript.
 
     Returns a model name, '' for none, or None if nothing in the last TAIL_BYTES decides it.
-    The newest decisive entry wins: every main-thread reply records the advisor it was sent
-    with (advisorModel, left out when none), and /advisor output covers the time before the
-    next reply. Its note about the current conversation beats the new setting. The /advisor
-    texts are from Claude Code 2.1.288.
+    The newest decisive entry wins: an advisor_tool entry (written when an advisor is turned
+    on or off, and again after each compaction), or /advisor output, which covers the time
+    before the next reply. Its note about the current conversation beats the new setting. The
+    /advisor texts are from Claude Code 2.1.288. A conversation with replies and neither has
+    none. The advisorModel on replies says nothing: it's there even when no advisor is on.
     """
-    lines = read_transcript_tail(path)
-    for line in reversed(lines or []):
+    lines = read_transcript_tail(path) or ['']
+    replied = False
+    for line in reversed(lines):
         line = line.rstrip('\r')
-        if not line.startswith('{') or ('"type":"assistant"' not in line and ADVISOR_OUTPUT not in line):
+        relevant = ('"type":"advisor_tool"' in line or ADVISOR_OUTPUT in line
+                    or '"subtype":"compact_boundary"' in line
+                    or not replied and '"type":"assistant"' in line)
+        if not line.startswith('{') or not relevant:
             continue
         try:
             entry = json.loads(line)
         except Exception:
             continue
-        message = entry.get('message') if isinstance(entry, dict) else None
+        if entry.get('isSidechain') is True:
+            continue
+        kind, tool, message = entry.get('type'), entry.get('attachment'), entry.get('message')
+        if kind == 'attachment' and isinstance(tool, dict) and tool.get('type') == 'advisor_tool':
+            value = tool.get('model')
+            return value if tool.get('available') is True and isinstance(value, str) else ''
+        if kind == 'system' and entry.get('subtype') == 'compact_boundary':
+            return ''
         if not isinstance(message, dict):
             continue
-        if entry.get('type') == 'assistant':
-            if (entry.get('isSidechain') is True or entry.get('isAbortedMidStream') is True
-                    or message.get('model') == '<synthetic>'):
-                continue
-            value = entry.get('advisorModel')
-            return value if isinstance(value, str) and value else ''
+        if kind == 'assistant' and message.get('model') != '<synthetic>':
+            replied = True
         content = message.get('content')
-        if entry.get('type') == 'user' and isinstance(content, str) and content.startswith(ADVISOR_OUTPUT):
+        if kind == 'user' and isinstance(content, str) and content.startswith(ADVISOR_OUTPUT):
             text = content[len(COMMAND_OUTPUT):].split('</local-command-stdout>')[0]
             m = KEEPS.search(text)
             if m:
@@ -206,7 +214,8 @@ def transcript_advisor(path):
                 for suffix in SESSION_SUFFIXES:
                     name = name.split(suffix)[0]
                 return name.strip(' \t\r')
-    return None
+    # The first line is blank when the window starts inside the file
+    return '' if replied and lines[0] else None
 
 
 def session_advisor(data):

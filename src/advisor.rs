@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 use crate::{Input, text};
 
 /// How much of the session transcript to read, from the end
-const TAIL_BYTES: u64 = 2 * 1024 * 1024;
+const TAIL_BYTES: u64 = 16 * 1024 * 1024;
 const COMMAND_OUTPUT: &str = "<local-command-stdout>";
 const ADVISOR_OUTPUT: &str = "<local-command-stdout>Advisor ";
 /// /advisor notes that mean the session runs without an advisor
@@ -29,14 +29,14 @@ const WHITESPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 /// One transcript line. The message content stays unparsed until it's needed.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Entry<'a> {
     r#type: Option<Value>,
+    subtype: Option<Value>,
+    #[serde(rename = "isSidechain")]
     is_sidechain: Option<Value>,
-    is_aborted_mid_stream: Option<Value>,
-    advisor_model: Option<Value>,
+    attachment: Option<Value>,
     #[serde(borrow)]
-    message: Message<'a>,
+    message: Option<Message<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -86,8 +86,8 @@ pub fn display_name(value: &str) -> String {
     }
 }
 
-/// The complete lines in the last TAIL_BYTES of the transcript.
-fn read_tail(path: &Path) -> std::io::Result<Vec<u8>> {
+/// The complete lines in the last TAIL_BYTES of the transcript, and whether that's all of it.
+fn read_tail(path: &Path) -> std::io::Result<(Vec<u8>, bool)> {
     let mut file = File::open(path)?;
     let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
     // One byte before the window tells a cut-off line from one that starts exactly there
@@ -98,40 +98,63 @@ fn read_tail(path: &Path) -> std::io::Result<Vec<u8>> {
         let first_line = data.iter().position(|&b| b == b'\n');
         data.drain(..first_line.map_or(data.len(), |end| end + 1));
     }
-    Ok(data)
+    Ok((data, start == 0))
 }
 
 /// The advisor this session last used: a name, "" for none, or None if nothing in the last
-/// TAIL_BYTES decides it. The newest decisive entry wins: every main-thread reply records the
-/// advisor it was sent with (advisorModel, left out when none), and /advisor output covers
-/// the time before the next reply.
+/// TAIL_BYTES decides it. The newest decisive entry wins: an advisor_tool entry (written when
+/// an advisor is turned on or off, and again after each compaction), or /advisor output, which
+/// covers the time before the next reply. A conversation with replies and neither has none.
+/// The advisorModel on replies says nothing: it's there even when no advisor is on.
 fn from_transcript(path: &Path) -> Option<String> {
-    let data = read_tail(path).ok()?;
-    data.rsplit(|&b| b == b'\n').find_map(|line| {
+    let (data, whole) = read_tail(path).ok()?;
+    let mut replied = false;
+    let found = data.rsplit(|&b| b == b'\n').find_map(|line| {
         let line = String::from_utf8_lossy(line);
-        let relevant = line.contains(r#""type":"assistant""#) || line.contains(ADVISOR_OUTPUT);
+        let relevant = line.contains(r#""type":"advisor_tool""#)
+            || line.contains(ADVISOR_OUTPUT)
+            || line.contains(r#""subtype":"compact_boundary""#)
+            || (!replied && line.contains(r#""type":"assistant""#));
         if !line.starts_with('{') || !relevant {
             return None;
         }
-        from_entry(&serde_json::from_str(&line).ok()?)
-    })
+        let entry: Entry = serde_json::from_str(&line).ok()?;
+        if entry.is_sidechain == Some(Value::Bool(true)) {
+            return None;
+        }
+        replied |= is_reply(&entry);
+        from_entry(&entry)
+    });
+    found.or_else(|| (whole && replied).then(String::new))
+}
+
+fn is_reply(entry: &Entry) -> bool {
+    let model = entry
+        .message
+        .as_ref()
+        .and_then(|message| message.model.as_ref());
+    entry
+        .r#type
+        .as_ref()
+        .is_some_and(|kind| kind == "assistant")
+        && model.is_none_or(|model| model != "<synthetic>")
 }
 
 fn from_entry(entry: &Entry) -> Option<String> {
-    let is_true = |value: &Option<Value>| *value == Some(Value::Bool(true));
     match entry.r#type.as_ref()?.as_str()? {
-        "assistant" => {
-            let model = entry.message.model.as_ref().and_then(Value::as_str);
-            let synthetic = model == Some("<synthetic>");
-            if synthetic || is_true(&entry.is_sidechain) || is_true(&entry.is_aborted_mid_stream) {
+        "attachment" => {
+            let tool = entry.attachment.as_ref()?;
+            if tool.get("type")? != "advisor_tool" {
                 return None;
             }
-            let name = entry.advisor_model.as_ref().and_then(Value::as_str);
+            let on = tool.get("available") == Some(&Value::Bool(true));
+            let name = tool.get("model").and_then(Value::as_str).filter(|_| on);
             Some(name.unwrap_or_default().to_string())
         }
+        "system" => (entry.subtype.as_ref()? == "compact_boundary").then(String::new),
         "user" => {
-            let content: String = serde_json::from_str(entry.message.content?.get()).ok()?;
-            from_command_output(&content)
+            let content = entry.message.as_ref()?.content?.get();
+            from_command_output(&serde_json::from_str::<String>(content).ok()?)
         }
         _ => None,
     }

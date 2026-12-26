@@ -120,14 +120,24 @@ def jl(*entries):
     return ''.join(json.dumps(e, separators=(',', ':'), ensure_ascii=False) + '\n' for e in entries)
 
 
-def reply(advisor_model=None, model='claude-opus-5-5', **extra):
-    """An assistant entry; advisorModel is only there when an advisor was attached."""
-    entry = {'type': 'assistant', 'message': {'model': model, 'role': 'assistant',
-                                              'content': [{'type': 'text', 'text': 'ok ✨ ő'}]}}
-    if advisor_model:
-        entry['advisorModel'] = advisor_model
-    entry.update(extra)
-    return entry
+def reply(model='claude-opus-5-5', **extra):
+    """An assistant entry. Claude Code puts an advisorModel on every one, even with no advisor on."""
+    return {'type': 'assistant', 'advisorModel': 'claude-opus-5-6',
+            'message': {'model': model, 'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok ✨ ő'}]}, **extra}
+
+
+def advisor_tool(model, available=True, **extra):
+    """What Claude Code adds when an advisor is turned on or off for the conversation."""
+    return {'isSidechain': False, 'attachment': {'type': 'advisor_tool', 'available': available, 'model': model},
+            'type': 'attachment', **extra}
+
+
+def on(model):
+    """The start of a conversation that runs with an advisor."""
+    return advisor_tool(model), reply()
+
+
+COMPACTED = {'type': 'system', 'subtype': 'compact_boundary', 'content': 'Conversation compacted'}
 
 
 def command_output(text):
@@ -141,7 +151,7 @@ def tool_result(text):
                                         'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': text}]}}
 
 
-TAIL = 2 * 1024 * 1024  # how much of the transcript the scripts read, from the end
+TAIL = 16 * 1024 * 1024  # how much of the transcript the scripts read, from the end
 
 
 def filler(size):
@@ -156,13 +166,16 @@ def filler(size):
 
 
 def window(offset):
-    """An Opus reply that starts `offset` bytes after the start of the 2 MB window.
+    """An advisor_tool entry that starts `offset` bytes after the start of the window, then a reply.
 
     Negative: the window starts inside the line before it. 0: exactly at its start.
-    Positive: inside the reply, so it's cut off and can't decide.
+    Positive: inside the entry, so it's cut off and can't decide.
     """
-    line = jl(reply('claude-opus-5-5'))
-    return jl(tool_result('y' * 100)) + line + filler(TAIL - len(line.encode('utf-8')) + offset)
+    line, last = jl(advisor_tool('claude-opus-5-5')), jl(reply())
+    return jl(tool_result('y' * 100)) + line + filler(TAIL - len((line + last).encode('utf-8')) + offset) + last
+
+
+
 KEEPS = ('Advisor set to Fable 5.1\nThe current conversation keeps Opus 5.5 as its advisor model until /clear '
          'or /compact, so the tool it has already declared stays unchanged; turning the advisor on or off '
          'applies right away.')
@@ -224,52 +237,56 @@ ADVISOR_CASES = [
     advisor('advisor env 0 keeps it', user=setting('fable'), env={'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': '0'}),
     advisor('advisor in full line', user=setting('fable'), base=json.loads(full())),
     # The session transcript beats settings; settings are the fallback
-    advisor('transcript opus session', user=setting('fable'), transcript=jl(reply('claude-opus-5-5'))),
+    advisor('transcript opus session', user=setting('fable'), transcript=jl(*on('claude-opus-5-5'))),
     advisor('transcript advisor off in session', user=setting('fable'), transcript=jl(reply())),
     advisor('transcript skips synthetic', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5'), reply(model='<synthetic>'))),
-    advisor('transcript skips aborted', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5'), reply(isAbortedMidStream=True))),
+            transcript=jl(reply(model='<synthetic>'))),
+    advisor('transcript advisor no longer available', user=setting('fable'),
+            transcript=jl(*on('claude-opus-5-5'), advisor_tool('claude-opus-5-5', available=False))),
+    advisor('transcript compacted without advisor', user=setting('fable'),
+            transcript=jl(*on('claude-opus-5-5'), COMPACTED, reply())),
+    advisor('transcript compacted with advisor', user=setting('fable'),
+            transcript=jl(reply(), COMPACTED, *on('claude-opus-5-5'))),
     advisor('transcript skips sidechain', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5'), reply(isSidechain=True))),
+            transcript=jl(*on('claude-opus-5-5'), advisor_tool('claude-fable-5-1', isSidechain=True))),
     advisor('transcript /advisor set to', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output('Advisor set to Opus 5.5'))),
+            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor set to Opus 5.5'))),
     advisor('transcript /advisor disabled', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output('Advisor disabled'))),
+            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor disabled'))),
     advisor('transcript /advisor keeps note', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5'), command_output(KEEPS))),
+            transcript=jl(*on('claude-opus-5-5'), command_output(KEEPS))),
     advisor('transcript /advisor will not activate', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(WEAKER))),
+            transcript=jl(*on('claude-fable-5-1'), command_output(WEAKER))),
     advisor('transcript /advisor will activate when', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(UNSUPPORTED))),
+            transcript=jl(*on('claude-fable-5-1'), command_output(UNSUPPORTED))),
     advisor('transcript /advisor keeps note 2.1.288', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(KEEPS_NEW))),
+            transcript=jl(*on('claude-fable-5-1'), command_output(KEEPS_NEW))),
     advisor('transcript /advisor runs without', user=setting('fable'),
             transcript=jl(reply(), command_output(RUNS_WITHOUT))),
     advisor('transcript /advisor refused', user=setting('fable'),
             transcript=jl(reply(), command_output(REFUSED))),
     advisor('transcript /advisor disabled keeps', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(DISABLED_KEEPS))),
+            transcript=jl(*on('claude-fable-5-1'), command_output(DISABLED_KEEPS))),
     advisor('transcript /advisor weaker keeps', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(WEAKER_KEEPS))),
+            transcript=jl(*on('claude-fable-5-1'), command_output(WEAKER_KEEPS))),
     advisor('transcript /advisor for this session', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output(
+            transcript=jl(*on('claude-fable-5-1'), command_output(
                 'Advisor set to Opus 5.5 for this session — run /advisor in the terminal to change your '
                 'default'))),
     advisor('transcript /advisor this session only', user=setting('fable'),
-            transcript=jl(reply('claude-fable-5-1'), command_output('Advisor set to Opus 5.5 (this session only)'))),
+            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor set to Opus 5.5 (this session only)'))),
     advisor('transcript reply after /advisor wins', user=setting('opus'),
-            transcript=jl(command_output('Advisor set to Opus 5.5'), reply('claude-fable-5-1'))),
+            transcript=jl(command_output('Advisor set to Opus 5.5'), *on('claude-fable-5-1'))),
     advisor('transcript tool result ignored', user=setting('opus'),
-            transcript=jl(reply('claude-fable-5-1'),
+            transcript=jl(*on('claude-fable-5-1'),
                           tool_result('<local-command-stdout>Advisor set to Opus 5.5</local-command-stdout>'))),
     advisor('transcript half-written last line', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5')) + '{"type":"assistant","advisorModel":"claude-fab'),
+            transcript=jl(*on('claude-opus-5-5')) + '{"attachment":{"type":"advisor_tool","available":true,"model":"cl'),
     advisor('transcript half an emoji', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5')).replace('ok ✨', '\\ud83d')),
+            transcript=jl(reply()).replace('ok ✨', '\\ud83d')),
     advisor('transcript reply without a model', user=setting('fable'),
-            transcript=jl(reply('claude-opus-5-5', message={'role': 'assistant'}))),
-    advisor('transcript CRLF', user=setting('fable'), transcript=jl(reply('claude-opus-5-5')).replace('\n', '\r\n')),
+            transcript=jl(reply(message={'role': 'assistant'}))),
+    advisor('transcript CRLF', user=setting('fable'), transcript=jl(*on('claude-opus-5-5')).replace('\n', '\r\n')),
     advisor('transcript window starts before entry', user=setting('fable'), transcript=window(-20)),
     advisor('transcript window starts at entry', user=setting('fable'), transcript=window(0)),
     advisor('transcript window cuts entry', user=setting('fable'), transcript=window(1)),
@@ -277,7 +294,7 @@ ADVISOR_CASES = [
     advisor('transcript empty file', user=setting('fable'), transcript=''),
     advisor('transcript nothing decisive', user=setting('fable'),
             transcript=jl(tool_result('hi'), command_output('Something else'))),
-    advisor('transcript env disable wins', user=setting('fable'), transcript=jl(reply('claude-opus-5-5')), env=OFF),
+    advisor('transcript env disable wins', user=setting('fable'), transcript=jl(*on('claude-opus-5-5')), env=OFF),
 ]
 
 # Expected advisor for every advisor case: a script that ignored the transcript or settings
@@ -295,7 +312,8 @@ EXPECT_ADVISOR = {
     'advisor malformed local skipped': 'Fable', 'advisor disabled by env 1': 'off',
     'advisor disabled by env true': 'off', 'advisor env 0 keeps it': 'Fable', 'advisor in full line': 'Fable',
     'transcript opus session': 'Opus 5.5', 'transcript advisor off in session': 'none selected',
-    'transcript skips synthetic': 'Opus 5.5', 'transcript skips aborted': 'Opus 5.5',
+    'transcript skips synthetic': 'Fable', 'transcript advisor no longer available': 'none selected',
+    'transcript compacted without advisor': 'none selected', 'transcript compacted with advisor': 'Opus 5.5',
     'transcript skips sidechain': 'Opus 5.5', 'transcript /advisor set to': 'Opus 5.5',
     'transcript /advisor disabled': 'none selected', 'transcript /advisor keeps note': 'Opus 5.5',
     'transcript /advisor will not activate': 'none selected', 'transcript /advisor will activate when': 'none selected',
@@ -308,7 +326,7 @@ EXPECT_ADVISOR = {
     'transcript /advisor refused': 'none selected', 'transcript /advisor disabled keeps': 'Fable 5.1',
     'transcript /advisor weaker keeps': 'Fable 5.1', 'transcript /advisor for this session': 'Opus 5.5',
     'transcript /advisor this session only': 'Opus 5.5',
-    'transcript half an emoji': 'Opus 5.5', 'transcript reply without a model': 'Opus 5.5',
+    'transcript half an emoji': 'none selected', 'transcript reply without a model': 'none selected',
     'transcript env disable wins': 'off',
 }
 

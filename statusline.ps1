@@ -121,7 +121,7 @@ function Read-SettingsFile {
 }
 
 # How much of the session transcript to read, from the end
-$tailBytes = 2 * 1024 * 1024
+$tailBytes = 16 * 1024 * 1024
 $commandOutput = '<local-command-stdout>'
 $advisorOutput = $commandOutput + 'Advisor '
 $ordinal = [System.StringComparison]::Ordinal
@@ -158,30 +158,35 @@ $noAdvisorNotes = @('runs without the advisor', 'runs without one', 'will not ac
 $sessionSuffixes = @(' (this session only)', ' for this session')
 
 # The advisor this session last used, from its transcript: a model name, '' for none, or
-# $null if nothing in the last $tailBytes decides it. The newest decisive entry wins: every
-# main-thread reply records the advisor it was sent with (advisorModel, left out when none),
-# and /advisor output covers the time before the next reply. Its note about the current
-# conversation beats the new setting. The /advisor texts are from Claude Code 2.1.288.
+# $null if nothing in the last $tailBytes decides it. The newest decisive entry wins: an
+# advisor_tool entry (written when an advisor is turned on or off, and again after each
+# compaction), or /advisor output, which covers the time before the next reply. Its note about
+# the current conversation beats the new setting. The /advisor texts are from Claude Code
+# 2.1.288. A conversation with replies and neither has none. The advisorModel on replies says
+# nothing: it's there even when no advisor is on.
 function Get-TranscriptAdvisor {
     param([string]$Path)
     $lines = Read-TranscriptTail $Path
     if ($null -eq $lines) { return $null }
+    $replied = $false
     for ($i = $lines.Length - 1; $i -ge 0; $i--) {
         $line = $lines[$i].TrimEnd([char]13)
         if (-not $line.StartsWith('{', $ordinal)) { continue }
-        if (-not ($line.Contains('"type":"assistant"') -or $line.Contains($advisorOutput))) { continue }
+        if (-not ($line.Contains('"type":"advisor_tool"') -or $line.Contains($advisorOutput) -or
+                $line.Contains('"subtype":"compact_boundary"') -or
+                (-not $replied -and $line.Contains('"type":"assistant"')))) { continue }
         try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
         if ($entry -isnot [System.Management.Automation.PSCustomObject]) { continue }
-        $message = $entry.message
-        if ($message -isnot [System.Management.Automation.PSCustomObject]) { continue }
-        if ($entry.type -ceq 'assistant') {
-            if (($entry.isSidechain -is [bool] -and $entry.isSidechain) -or
-                ($entry.isAbortedMidStream -is [bool] -and $entry.isAbortedMidStream) -or
-                $message.model -ceq '<synthetic>') { continue }
-            $value = $entry.advisorModel
-            if ($value -is [string] -and $value) { return $value }
+        if ($entry.isSidechain -is [bool] -and $entry.isSidechain) { continue }
+        $tool = $entry.attachment
+        if ($entry.type -ceq 'attachment' -and $tool.type -ceq 'advisor_tool') {
+            if ($tool.available -is [bool] -and $tool.available -and $tool.model -is [string]) { return $tool.model }
             return ''
         }
+        if ($entry.type -ceq 'system' -and $entry.subtype -ceq 'compact_boundary') { return '' }
+        $message = $entry.message
+        if ($message -isnot [System.Management.Automation.PSCustomObject]) { continue }
+        if ($entry.type -ceq 'assistant' -and $message.model -cne '<synthetic>') { $replied = $true }
         $content = $message.content
         if ($entry.type -ceq 'user' -and $content -is [string] -and $content.StartsWith($advisorOutput, $ordinal)) {
             $text = $content.Substring($commandOutput.Length)
@@ -200,6 +205,8 @@ function Get-TranscriptAdvisor {
             }
         }
     }
+    # The first line is blank when the window starts inside the file
+    if ($replied -and $lines[0]) { return '' }
     return $null
 }
 

@@ -169,7 +169,7 @@ The advisor part is always shown, and each session shows its own advisor. If you
 
 Claude Code doesn't send the advisor to status line scripts, and `settings.json` only holds the last choice saved from any session. So the status line reads it from two places:
 
-1. **This session's transcript** (the file in `transcript_path`, last 2 MB). Every reply records the advisor it was sent with, and nothing when there's none. `/advisor` also writes a message there right away, so a change shows up before the next reply. This covers `claude --advisor` sessions too, from the first reply on.
+1. **This session's transcript** (the file in `transcript_path`, last 16 MB). Claude Code adds an `advisor_tool` entry there when an advisor is turned on or off, and again after each compaction. A conversation with replies but no such entry has no advisor. `/advisor` also writes a message there right away, so a change shows up before the next reply. This covers `claude --advisor` sessions too, from the first reply on.
 2. **The settings files**, when the transcript doesn't say yet: a new session before its first reply, or right after `/clear`. These are checked in the same order Claude Code uses:
    1. `.claude/settings.local.json` in the project
    2. `.claude/settings.json` in the project
@@ -181,7 +181,9 @@ It shows `none selected` in yellow when the session's replies go out without an 
 
 Sometimes `/advisor` saves a new choice but says the current conversation keeps its old advisor, or runs without one, until `/clear` or `/compact`. The line then shows what the conversation actually uses.
 
-The transcript format and the `/advisor` messages come from Claude Code 2.1.288. If a later version changes them, the status line falls back to the settings files, and the tests (`tests/test_parity.py`) show what broke.
+Replies also carry an `advisorModel`, but it's there even when no advisor is on, so the status line ignores it.
+
+The `/advisor` messages come from Claude Code 2.1.288 and the transcript format from 2.1.358. If a later version changes them, this part can be wrong (most likely `none selected`) until the status line is updated too.
 
 ### The usage files
 
@@ -230,7 +232,7 @@ cargo test                          # the update command
 python tests/test_parity.py --show  # the status line
 ```
 
-The second test feeds 123 sample inputs to all three versions, at a fixed test time, with test settings files and session transcripts for the advisor part. It checks that the output matches byte for byte, and that the colors are the expected ones. It uses the newest build in `target/`, and `pwsh` if it's installed, or Windows PowerShell otherwise. Set `RUST_EXE` or `PS_EXE` to choose. A version that isn't there is skipped.
+The second test feeds 125 sample inputs to all three versions, at a fixed test time, with test settings files and session transcripts for the advisor part. It checks that the output matches byte for byte, and that the colors are the expected ones. It uses the newest build in `target/`, and `pwsh` if it's installed, or Windows PowerShell otherwise. Set `RUST_EXE` or `PS_EXE` to choose. A version that isn't there is skipped.
 
 To publish a release, change `version` in `Cargo.toml`, then push a tag with the same number, like `v1.0.1`. GitHub Actions tests and builds it for every system.
 
