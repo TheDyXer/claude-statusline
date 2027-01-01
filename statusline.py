@@ -38,19 +38,6 @@ EFFORT_COLORS = {
     'max': f'{E}[1;95m',
 }
 
-ALIASES = ('fable', 'opus', 'sonnet', 'haiku')
-MODEL_ID = re.compile(r'claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-[0-9]{8})?')
-
-# How much of the session transcript to read, from the end
-TAIL_BYTES = 16 * 1024 * 1024
-COMMAND_OUTPUT = '<local-command-stdout>'
-ADVISOR_OUTPUT = COMMAND_OUTPUT + 'Advisor '
-KEEPS = re.compile(r'keeps (.+?) as its advisor(?: model)? until')
-# /advisor notes that mean the session runs without an advisor
-NO_ADVISOR_NOTES = ('runs without the advisor', 'runs without one', 'will not activate', 'will activate when')
-# What may follow the name in "Advisor set to <name>"
-SESSION_SUFFIXES = (' (this session only)', ' for this session')
-
 TTL = re.compile(r'([0-9]+)([smh])')
 TTL_UNITS = {'s': 1, 'm': 60, 'h': 3600}
 
@@ -131,149 +118,9 @@ def format_cache(pc):
     return f'{DIM}cache{RESET} {color}({when} {DOT} {format_countdown(NOW + left)}){RESET}'
 
 
-def env_truthy(name):
-    return os.environ.get(name, '').strip(' \t\r\n').lower() in ('1', 'true', 'yes', 'on')
-
-
-def read_settings_file(path):
-    """Parsed settings file, or None if it's missing, unreadable or not a JSON object."""
-    try:
-        with open(path, encoding='utf-8-sig') as f:
-            settings = json.load(f)
-    except Exception:
-        return None
-    return settings if isinstance(settings, dict) else None
-
-
-def read_transcript_tail(path):
-    """The last TAIL_BYTES of the transcript as lines, oldest first; None if unreadable.
-
-    A line cut off by the start of the window is blanked. Reading one byte before the
-    window tells a cut-off line from one that starts exactly there.
-    """
-    try:
-        with open(path, 'rb') as f:
-            size = f.seek(0, os.SEEK_END)
-            start = max(0, size - TAIL_BYTES)
-            begin = start - 1 if start > 0 else 0
-            f.seek(begin)
-            data = f.read(size - begin)
-    except Exception:
-        return None
-    lines = data.decode('utf-8', 'replace').split('\n')
-    if start > 0:
-        lines[0] = ''
-    return lines
-
-
-def transcript_advisor(path):
-    """The advisor this session last used, from its transcript.
-
-    Returns a model name, '' for none, or None if nothing in the last TAIL_BYTES decides it.
-    The newest decisive entry wins: an advisor_tool entry (written when an advisor is turned
-    on or off, and again after each compaction), or /advisor output, which covers the time
-    before the next reply. Its note about the current conversation beats the new setting. The
-    /advisor texts are from Claude Code 2.1.288. A conversation with replies and neither has
-    none. The advisorModel on replies says nothing: it's there even when no advisor is on.
-    """
-    lines = read_transcript_tail(path) or ['']
-    replied = False
-    for line in reversed(lines):
-        line = line.rstrip('\r')
-        relevant = ('"type":"advisor_tool"' in line or ADVISOR_OUTPUT in line
-                    or '"subtype":"compact_boundary"' in line
-                    or not replied and '"type":"assistant"' in line)
-        if not line.startswith('{') or not relevant:
-            continue
-        try:
-            entry = json.loads(line)
-        except Exception:
-            continue
-        if entry.get('isSidechain') is True:
-            continue
-        kind, tool, message = entry.get('type'), entry.get('attachment'), entry.get('message')
-        if kind == 'attachment' and isinstance(tool, dict) and tool.get('type') == 'advisor_tool':
-            value = tool.get('model')
-            return value if tool.get('available') is True and isinstance(value, str) else ''
-        if kind == 'system' and entry.get('subtype') == 'compact_boundary':
-            return ''
-        if not isinstance(message, dict):
-            continue
-        if kind == 'assistant' and message.get('model') != '<synthetic>':
-            replied = True
-        content = message.get('content')
-        if kind == 'user' and isinstance(content, str) and content.startswith(ADVISOR_OUTPUT):
-            text = content[len(COMMAND_OUTPUT):].split('</local-command-stdout>')[0]
-            m = KEEPS.search(text)
-            if m:
-                return m[1]
-            if any(note in text for note in NO_ADVISOR_NOTES) or text.startswith('Advisor disabled'):
-                return ''
-            if text.startswith('Advisor set to '):
-                name = text[len('Advisor set to '):].split('\n')[0]
-                for suffix in SESSION_SUFFIXES:
-                    name = name.split(suffix)[0]
-                return name.strip(' \t\r')
-    # The first line is blank when the window starts inside the file
-    return '' if replied and lines[0] else None
-
-
-def session_advisor(data):
-    """The advisor this session uses; None or '' is off.
-
-    Claude Code doesn't send the advisor to status line scripts, and settings.json only holds
-    the last choice saved from any session. So the session's own transcript comes first, and
-    the settings files are the fallback (a new session before its first reply, or after /clear).
-    """
-    if env_truthy('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'):
-        return None
-    path = data.get('transcript_path')
-    if isinstance(path, str) and path:
-        found = transcript_advisor(path)
-        if found is not None:
-            return found
-    return advisor_setting(data)
-
-
 def config_dir():
     """Claude Code's config folder."""
     return os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(os.path.expanduser('~'), '.claude')
-
-
-def advisor_setting(data):
-    """advisorModel in Claude Code's settings order; None means off.
-
-    The first file that has the key decides, even if its value is null.
-    """
-    paths = []
-    workspace = data.get('workspace')
-    project = workspace.get('project_dir') if isinstance(workspace, dict) else None
-    if isinstance(project, str) and project:
-        paths += [os.path.join(project, '.claude', 'settings.local.json'),
-                  os.path.join(project, '.claude', 'settings.json')]
-    paths.append(os.path.join(config_dir(), 'settings.json'))
-    for path in paths:
-        settings = read_settings_file(path)
-        if settings is None or 'advisorModel' not in settings:
-            continue
-        value = settings['advisorModel']
-        if isinstance(value, str) and value.strip(' \t\r\n'):
-            return value.strip(' \t\r\n')
-        return None
-    return None
-
-
-def format_model_id(value):
-    """fable -> Fable, claude-opus-5-5 -> Opus 5.5, anything else as-is."""
-    low = value.lower()
-    m = MODEL_ID.fullmatch(low)
-    if low in ALIASES:
-        family, version = low, ''
-    elif m:
-        family, version = m[1], f' {m[2]}' + (f'.{m[3]}' if m[3] else '')
-    else:
-        return value
-    return family[:1].upper() + family[1:] + version
 
 
 def format_limit(name, limit, window, time_format):
@@ -308,17 +155,7 @@ def build(data, label):
         val = f'{c}{level}{RESET}' if c else level
         parts.append(f'{DIM}effort:{RESET} {val}')
 
-    # 3. Advisor (Claude Code doesn't send it, so read it from the transcript or settings)
-    advisor = session_advisor(data)
-    if advisor:
-        val = f'{BOLD_CYAN}{format_model_id(advisor)}{RESET}'
-    elif env_truthy('CLAUDE_CODE_DISABLE_ADVISOR_TOOL'):
-        val = f'{DIM}off{RESET}'
-    else:
-        val = f'{YELLOW}none selected{RESET}'
-    parts.append(f'{DIM}advisor:{RESET} {val}')
-
-    # 4. Context window usage
+    # 3. Context window usage
     cw = data.get('context_window')
     if isinstance(cw, dict) and cw.get('used_percentage') is not None:
         pct = float(cw['used_percentage'])
@@ -331,12 +168,12 @@ def build(data, label):
         pct = round(pct)
         parts.append(f'{DIM}Ctx:{RESET} {raw_color(pct)}{pct}%{RESET}{tokens}')
 
-    # 5. Prompt cache: when it goes cold
+    # 4. Prompt cache: when it goes cold
     seg = format_cache(data.get('prompt_cache'))
     if seg:
         parts.append(seg)
 
-    # 6 & 7. Rate limits (5-hour session + 7-day weekly)
+    # 5 & 6. Rate limits (5-hour session + 7-day weekly)
     rl = data.get('rate_limits')
     if isinstance(rl, dict):
         for seg in (format_limit('5h', rl.get('five_hour'), 18000, '%H:%M'),

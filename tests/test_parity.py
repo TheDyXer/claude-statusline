@@ -8,8 +8,8 @@ Uses the newest Rust build in target/. Set RUST_EXE to pick another one.
 Uses pwsh if installed, otherwise Windows PowerShell. Set PS_EXE to pick one.
 A version that isn't there is skipped.
 
-Every run points CLAUDE_CONFIG_DIR at a folder of test settings (empty by default), so the
-advisor part never depends on your real ~/.claude/settings.json.
+Every run points CLAUDE_CONFIG_DIR at a test folder, so the usage files in your real ~/.claude
+are never touched.
 """
 import atexit
 import itertools
@@ -36,7 +36,7 @@ DIM, CYAN, R = '\x1b[90m', '\x1b[1;36m', '\x1b[0m'
 
 TMP = tempfile.mkdtemp(prefix='statusline-test-')
 atexit.register(shutil.rmtree, TMP, True)
-NO_CONFIG = os.path.join(TMP, 'no-config')  # never created, so there's no settings.json
+NO_CONFIG = os.path.join(TMP, 'no-config')  # never created, so no usage files are written
 
 
 def full(**over):
@@ -84,266 +84,11 @@ def clock(ts):
     return time.strftime('%H:%M', time.localtime(int(ts)))
 
 
-def setting(value):
-    return json.dumps({'advisorModel': value})
-
-
-NO_FILE = object()  # transcript_path set, but the file doesn't exist
-
-
-def advisor(name, user=None, local=None, project=None, env=None, base=None, transcript=None):
-    """A case with its own settings files, given as raw text (None = no file).
-
-    transcript is the raw text of the session transcript (see jl); it's passed as
-    transcript_path in the input.
-    """
-    root = os.path.join(TMP, re.sub(r'[^a-z0-9]+', '-', name.lower()))
-    files = {('config', 'settings.json'): user,
-             ('project', '.claude', 'settings.local.json'): local,
-             ('project', '.claude', 'settings.json'): project,
-             ('session.jsonl',): None if transcript is NO_FILE else transcript}
-    for rel, text in files.items():
-        if text is not None:
-            path = os.path.join(root, *rel)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'w', encoding='utf-8', newline='') as f:
-                f.write(text)
-    payload = dict(base or {'model': {'display_name': 'Opus 5.5'}})
-    payload['workspace'] = {'project_dir': os.path.join(root, 'project')}
-    if transcript is not None:
-        payload['transcript_path'] = os.path.join(root, 'session.jsonl')
-    return name, json.dumps(payload), {'CLAUDE_CONFIG_DIR': os.path.join(root, 'config'), **(env or {})}
-
-
-def jl(*entries):
-    """Transcript lines the way Claude Code writes them: compact JSON, one per line."""
-    return ''.join(json.dumps(e, separators=(',', ':'), ensure_ascii=False) + '\n' for e in entries)
-
-
-def reply(model='claude-opus-5-5', **extra):
-    """An assistant entry. Claude Code puts an advisorModel on every one, even with no advisor on."""
-    return {'type': 'assistant', 'advisorModel': 'claude-opus-5-6',
-            'message': {'model': model, 'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok ✨ ő'}]}, **extra}
-
-
-def advisor_tool(model, available=True, **extra):
-    """What Claude Code adds when an advisor is turned on or off for the conversation."""
-    return {'isSidechain': False, 'attachment': {'type': 'advisor_tool', 'available': available, 'model': model},
-            'type': 'attachment', **extra}
-
-
-def on(model):
-    """The start of a conversation that runs with an advisor."""
-    return advisor_tool(model), reply()
-
-
-COMPACTED = {'type': 'system', 'subtype': 'compact_boundary', 'content': 'Conversation compacted'}
-
-
-def command_output(text):
-    """What /advisor leaves in the transcript."""
-    return {'type': 'user', 'message': {'role': 'user',
-                                        'content': f'<local-command-stdout>{text}</local-command-stdout>'}}
-
-
-def tool_result(text):
-    return {'type': 'user', 'message': {'role': 'user',
-                                        'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': text}]}}
-
-
-TAIL = 16 * 1024 * 1024  # how much of the transcript the scripts read, from the end
-
-
-def filler(size):
-    """Exactly `size` bytes of complete transcript lines that decide nothing."""
-    base = len(jl(tool_result('')))
-    lines = []
-    while size - (base + 1000) >= base:
-        lines.append(tool_result('x' * 1000))
-        size -= base + 1000
-    lines.append(tool_result('x' * (size - base)))
-    return jl(*lines)
-
-
-def window(offset):
-    """An advisor_tool entry that starts `offset` bytes after the start of the window, then a reply.
-
-    Negative: the window starts inside the line before it. 0: exactly at its start.
-    Positive: inside the entry, so it's cut off and can't decide.
-    """
-    line, last = jl(advisor_tool('claude-opus-5-5')), jl(reply())
-    return jl(tool_result('y' * 100)) + line + filler(TAIL - len((line + last).encode('utf-8')) + offset) + last
-
-
-
-KEEPS = ('Advisor set to Fable 5.1\nThe current conversation keeps Opus 5.5 as its advisor model until /clear '
-         'or /compact, so the tool it has already declared stays unchanged; turning the advisor on or off '
-         'applies right away.')
-WEAKER = ('Advisor set to Sonnet 5\nSonnet 5 is less capable than the current main model (Opus 5.5), so the '
-          'advisor will not activate. Choose a more capable model.')
-UNSUPPORTED = ('Advisor set to Opus 5.5\nHaiku 3 (claude-3-haiku) does not support the advisor. It will '
-               'activate when you switch to a supported main model.')
-
-
-# Notes Claude Code 2.1.288 adds after /advisor
-KEEPS_NEW = ('Advisor set to Opus 5.5\nThe current conversation keeps Fable 5.1 as its advisor until /clear or '
-             '/compact, so the prompt it has already sent stays unchanged; the new setting applies from there and '
-             'in new conversations.')
-RUNS_WITHOUT = ('Advisor set to Opus 5.5\nThe current conversation runs without the advisor until /clear or '
-                '/compact, so the prompt it has already sent stays unchanged; the new setting applies from there '
-                'and in new conversations.')
-REFUSED = ('Advisor set to Opus 5.5\nThe API refused the advisor for the current conversation, so it runs '
-           'without one until /clear or /compact; the setting applies from there and in new conversations.')
-DISABLED_KEEPS = ('Advisor disabled\nThe current conversation keeps Fable 5.1 as its advisor until /clear or '
-                  '/compact, so the prompt it has already sent stays unchanged; the new setting applies from there '
-                  'and in new conversations.')
-WEAKER_KEEPS = ('Advisor set to Sonnet 5\nNote: Sonnet 5 is less capable than the current main model (Opus 5.5), '
-                'so the advisor will not activate. Choose a more capable advisor, or switch to a smaller main '
-                'model.\nThe current conversation keeps Fable 5.1 as its advisor until /clear or /compact, so the '
-                'prompt it has already sent stays unchanged; the new setting applies from there and in new '
-                'conversations.')
-
-
-OFF = {'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': '1'}
-
-ADVISOR_CASES = [
-    advisor('advisor no settings files'),
-    advisor('advisor key absent', user='{"theme": "dark"}'),
-    advisor('advisor fable', user=setting('fable')),
-    advisor('advisor opus', user=setting('opus')),
-    advisor('advisor sonnet', user=setting('sonnet')),
-    advisor('advisor claude-opus-5-5', user=setting('claude-opus-5-5')),
-    advisor('advisor claude-fable-5-1', user=setting('claude-fable-5-1')),
-    advisor('advisor claude-sonnet-5', user=setting('claude-sonnet-5')),
-    advisor('advisor dated haiku id', user=setting('claude-haiku-4-5-20251001')),
-    advisor('advisor uppercase alias', user=setting('FABLE')),
-    advisor('advisor padded alias', user=setting(' fable ')),
-    advisor('advisor unknown name', user=setting('my-gateway-model')),
-    advisor('advisor null', user=setting(None)),
-    advisor('advisor empty string', user=setting('')),
-    advisor('advisor number', user=setting(5)),
-    advisor('advisor wrong key case', user='{"AdvisorModel": "opus"}'),
-    advisor('advisor malformed user file', user='{"advisorModel": "opus",'),
-    advisor('advisor user file with BOM', user='﻿' + setting('opus')),
-    advisor('advisor top-level array', user='[{"advisorModel": "opus"}]'),
-    advisor('advisor local beats user', user=setting('fable'), local=setting('opus')),
-    advisor('advisor project beats user', user=setting('fable'), project=setting('sonnet')),
-    advisor('advisor local beats project', project=setting('sonnet'), local=setting('claude-opus-5-5')),
-    advisor('advisor local null turns off', user=setting('fable'), local=setting(None)),
-    advisor('advisor project without key', user=setting('fable'), project='{"theme": "dark"}'),
-    advisor('advisor malformed local skipped', user=setting('fable'), local='not json'),
-    advisor('advisor disabled by env 1', user=setting('fable'), env=OFF),
-    advisor('advisor disabled by env true', user=setting('fable'), env={'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': 'True'}),
-    advisor('advisor env 0 keeps it', user=setting('fable'), env={'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': '0'}),
-    advisor('advisor in full line', user=setting('fable'), base=json.loads(full())),
-    # The session transcript beats settings; settings are the fallback
-    advisor('transcript opus session', user=setting('fable'), transcript=jl(*on('claude-opus-5-5'))),
-    advisor('transcript advisor off in session', user=setting('fable'), transcript=jl(reply())),
-    advisor('transcript skips synthetic', user=setting('fable'),
-            transcript=jl(reply(model='<synthetic>'))),
-    advisor('transcript advisor no longer available', user=setting('fable'),
-            transcript=jl(*on('claude-opus-5-5'), advisor_tool('claude-opus-5-5', available=False))),
-    advisor('transcript compacted without advisor', user=setting('fable'),
-            transcript=jl(*on('claude-opus-5-5'), COMPACTED, reply())),
-    advisor('transcript compacted with advisor', user=setting('fable'),
-            transcript=jl(reply(), COMPACTED, *on('claude-opus-5-5'))),
-    advisor('transcript skips sidechain', user=setting('fable'),
-            transcript=jl(*on('claude-opus-5-5'), advisor_tool('claude-fable-5-1', isSidechain=True))),
-    advisor('transcript /advisor set to', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor set to Opus 5.5'))),
-    advisor('transcript /advisor disabled', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor disabled'))),
-    advisor('transcript /advisor keeps note', user=setting('fable'),
-            transcript=jl(*on('claude-opus-5-5'), command_output(KEEPS))),
-    advisor('transcript /advisor will not activate', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(WEAKER))),
-    advisor('transcript /advisor will activate when', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(UNSUPPORTED))),
-    advisor('transcript /advisor keeps note 2.1.288', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(KEEPS_NEW))),
-    advisor('transcript /advisor runs without', user=setting('fable'),
-            transcript=jl(reply(), command_output(RUNS_WITHOUT))),
-    advisor('transcript /advisor refused', user=setting('fable'),
-            transcript=jl(reply(), command_output(REFUSED))),
-    advisor('transcript /advisor disabled keeps', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(DISABLED_KEEPS))),
-    advisor('transcript /advisor weaker keeps', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(WEAKER_KEEPS))),
-    advisor('transcript /advisor for this session', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output(
-                'Advisor set to Opus 5.5 for this session — run /advisor in the terminal to change your '
-                'default'))),
-    advisor('transcript /advisor this session only', user=setting('fable'),
-            transcript=jl(*on('claude-fable-5-1'), command_output('Advisor set to Opus 5.5 (this session only)'))),
-    advisor('transcript reply after /advisor wins', user=setting('opus'),
-            transcript=jl(command_output('Advisor set to Opus 5.5'), *on('claude-fable-5-1'))),
-    advisor('transcript tool result ignored', user=setting('opus'),
-            transcript=jl(*on('claude-fable-5-1'),
-                          tool_result('<local-command-stdout>Advisor set to Opus 5.5</local-command-stdout>'))),
-    advisor('transcript half-written last line', user=setting('fable'),
-            transcript=jl(*on('claude-opus-5-5')) + '{"attachment":{"type":"advisor_tool","available":true,"model":"cl'),
-    advisor('transcript half an emoji', user=setting('fable'),
-            transcript=jl(reply()).replace('ok ✨', '\\ud83d')),
-    advisor('transcript reply without a model', user=setting('fable'),
-            transcript=jl(reply(message={'role': 'assistant'}))),
-    advisor('transcript CRLF', user=setting('fable'), transcript=jl(*on('claude-opus-5-5')).replace('\n', '\r\n')),
-    advisor('transcript window starts before entry', user=setting('fable'), transcript=window(-20)),
-    advisor('transcript window starts at entry', user=setting('fable'), transcript=window(0)),
-    advisor('transcript window cuts entry', user=setting('fable'), transcript=window(1)),
-    advisor('transcript missing file', user=setting('fable'), transcript=NO_FILE),
-    advisor('transcript empty file', user=setting('fable'), transcript=''),
-    advisor('transcript nothing decisive', user=setting('fable'),
-            transcript=jl(tool_result('hi'), command_output('Something else'))),
-    advisor('transcript env disable wins', user=setting('fable'), transcript=jl(*on('claude-opus-5-5')), env=OFF),
-]
-
-# Expected advisor for every advisor case: a script that ignored the transcript or settings
-# would still match the other script, so parity alone can't catch it
-EXPECT_ADVISOR = {
-    'advisor no settings files': 'none selected', 'advisor key absent': 'none selected', 'advisor fable': 'Fable',
-    'advisor opus': 'Opus', 'advisor sonnet': 'Sonnet', 'advisor claude-opus-5-5': 'Opus 5.5',
-    'advisor claude-fable-5-1': 'Fable 5.1', 'advisor claude-sonnet-5': 'Sonnet 5',
-    'advisor dated haiku id': 'Haiku 4.5', 'advisor uppercase alias': 'Fable', 'advisor padded alias': 'Fable',
-    'advisor unknown name': 'my-gateway-model', 'advisor null': 'none selected', 'advisor empty string': 'none selected',
-    'advisor number': 'none selected', 'advisor wrong key case': 'none selected', 'advisor malformed user file': 'none selected',
-    'advisor user file with BOM': 'Opus', 'advisor top-level array': 'none selected', 'advisor local beats user': 'Opus',
-    'advisor project beats user': 'Sonnet', 'advisor local beats project': 'Opus 5.5',
-    'advisor local null turns off': 'none selected', 'advisor project without key': 'Fable',
-    'advisor malformed local skipped': 'Fable', 'advisor disabled by env 1': 'off',
-    'advisor disabled by env true': 'off', 'advisor env 0 keeps it': 'Fable', 'advisor in full line': 'Fable',
-    'transcript opus session': 'Opus 5.5', 'transcript advisor off in session': 'none selected',
-    'transcript skips synthetic': 'Fable', 'transcript advisor no longer available': 'none selected',
-    'transcript compacted without advisor': 'none selected', 'transcript compacted with advisor': 'Opus 5.5',
-    'transcript skips sidechain': 'Opus 5.5', 'transcript /advisor set to': 'Opus 5.5',
-    'transcript /advisor disabled': 'none selected', 'transcript /advisor keeps note': 'Opus 5.5',
-    'transcript /advisor will not activate': 'none selected', 'transcript /advisor will activate when': 'none selected',
-    'transcript reply after /advisor wins': 'Fable 5.1', 'transcript tool result ignored': 'Fable 5.1',
-    'transcript half-written last line': 'Opus 5.5', 'transcript CRLF': 'Opus 5.5',
-    'transcript window starts before entry': 'Opus 5.5', 'transcript window starts at entry': 'Opus 5.5',
-    'transcript window cuts entry': 'Fable',
-    'transcript missing file': 'Fable', 'transcript empty file': 'Fable', 'transcript nothing decisive': 'Fable',
-    'transcript /advisor keeps note 2.1.288': 'Fable 5.1', 'transcript /advisor runs without': 'none selected',
-    'transcript /advisor refused': 'none selected', 'transcript /advisor disabled keeps': 'Fable 5.1',
-    'transcript /advisor weaker keeps': 'Fable 5.1', 'transcript /advisor for this session': 'Opus 5.5',
-    'transcript /advisor this session only': 'Opus 5.5',
-    'transcript half an emoji': 'none selected', 'transcript reply without a model': 'none selected',
-    'transcript env disable wins': 'off',
-}
-
 # Exact bytes, so the versions can't all be wrong the same way and still match
 MODEL = f'{CYAN}Opus 5.5{R}{DIM} | {R}'
-NONE = f'\x1b[33mnone selected{R}'
-EXPECT = {
-    'advisor fable': f'{MODEL}{DIM}advisor:{R} {CYAN}Fable{R}\n',
-    'advisor claude-opus-5-5': f'{MODEL}{DIM}advisor:{R} {CYAN}Opus 5.5{R}\n',
-    'advisor key absent': f'{MODEL}{DIM}advisor:{R} {NONE}\n',
-    'transcript opus session': f'{MODEL}{DIM}advisor:{R} {CYAN}Opus 5.5{R}\n',
-    'transcript advisor off in session': f'{MODEL}{DIM}advisor:{R} {NONE}\n',
-    'advisor disabled by env 1': f'{MODEL}{DIM}advisor:{R} {DIM}off{R}\n',
-}
+EXPECT = {}
 
 GREEN, YELLOW, RED = '32', '33', '31'
-OFF_ADVISOR = f'{DIM}advisor:{R} {NONE}{DIM} | {R}'
 
 # (name, prompt_cache input or a full line, expected cache part with colors stripped
 # (None = hidden), expected color)
@@ -368,10 +113,10 @@ CACHE_CASES = [
     ('cache in full line', full(prompt_cache=warm(47 * 60)), f'cache ({clock(N + 2820)} · 47m)', GREEN),
 ]
 EXPECT_CACHE = {name: (part, color) for name, _, part, color in CACHE_CASES}
-EXPECT['cache warm 1h 47m left'] = f'{MODEL}{OFF_ADVISOR}{DIM}cache{R} \x1b[32m({clock(N + 2820)} · 47m){R}\n'
-EXPECT['ctx percent matches the tokens'] = f'{MODEL}{OFF_ADVISOR}{DIM}Ctx:{R} \x1b[32m9%{R} {DIM}(86.9k/1M){R}\n'
-EXPECT['half an emoji in another field'] = f'{MODEL}{DIM}advisor:{R} {NONE}\n'
-EXPECT['cache expired'] = f'{MODEL}{OFF_ADVISOR}{DIM}cache{R} \x1b[31mcold{R}\n'
+EXPECT['cache warm 1h 47m left'] = f'{MODEL}{DIM}cache{R} \x1b[32m({clock(N + 2820)} · 47m){R}\n'
+EXPECT['ctx percent matches the tokens'] = f'{MODEL}{DIM}Ctx:{R} \x1b[32m9%{R} {DIM}(86.9k/1M){R}\n'
+EXPECT['half an emoji in another field'] = f'{CYAN}Opus 5.5{R}\n'
+EXPECT['cache expired'] = f'{MODEL}{DIM}cache{R} \x1b[31mcold{R}\n'
 
 CASES = [
     ('full payload', full()),
@@ -417,20 +162,13 @@ CASES = [
     ('wk day 1 at 45% red', limits(week={'used_percentage': 45, 'resets_at': N + 6 * D})),
     ('wk only (no 5h)', limits(week={'used_percentage': 41, 'resets_at': N + 3 * D})),
 ]
-# (name, payload, extra env); only the advisor cases need their own settings
 CASES += [(name, payload) for name, payload, _, _ in CACHE_CASES]
-CASES = [(name, payload, {}) for name, payload in CASES] + ADVISOR_CASES
 
 # Expected colors, so the test catches all versions being wrong in the same way.
 COLOR_NAMES = {'32': 'green', '33': 'yellow', '31': 'red', '34': 'blue', '94': 'bright-blue',
                '35': 'magenta', '1;95': 'bold-bright-magenta', '1;36': 'bold-cyan', '90': 'gray'}
 EXPECTED_COLORS = {
-    'full payload': ['effort blue', 'advisor yellow', 'ctx green', '5h red', 'wk yellow'],
-    'advisor in full line': ['effort blue', 'advisor bold-cyan', 'ctx green', '5h red', 'wk yellow'],
-    'advisor fable': ['advisor bold-cyan'], 'advisor key absent': ['advisor yellow'],
-    'transcript opus session': ['advisor bold-cyan'], 'transcript advisor off in session': ['advisor yellow'],
-    'advisor disabled by env 1': ['advisor gray'], 'transcript /advisor runs without': ['advisor yellow'],
-    'transcript /advisor keeps note 2.1.288': ['advisor bold-cyan'],
+    'full payload': ['effort blue', 'ctx green', '5h red', 'wk yellow'],
     'effort low': ['effort plain'], 'effort medium': ['effort blue'], 'effort high': ['effort bright-blue'],
     'effort xhigh': ['effort magenta'], 'effort max': ['effort bold-bright-magenta'],
     'effort turbo': ['effort plain'], 'effort High': ['effort bright-blue'],
@@ -453,7 +191,6 @@ for _name, _, _part, _color in CACHE_CASES:
 def colors_in(line):
     found = []
     for part, pattern in (('effort', r'effort:\x1b\[0m (?:\x1b\[([0-9;]+)m)?[A-Za-z]'),
-                          ('advisor', r'advisor:\x1b\[0m \x1b\[([0-9;]+)m[A-Za-z]'),
                           ('ctx', r'Ctx:\x1b\[0m \x1b\[([0-9;]+)m\d'),
                           ('cache', r'cache\x1b\[0m \x1b\[([0-9;]+)m[(a-z]'),
                           ('5h', r'5h\x1b\[0m \x1b\[([0-9;]+)m\d'),
@@ -466,7 +203,6 @@ def colors_in(line):
 
 def run(cmd, payload, extra_env=None):
     env = dict(os.environ, STATUSLINE_NOW=str(N), CLAUDE_CONFIG_DIR=NO_CONFIG)
-    env.pop('CLAUDE_CODE_DISABLE_ADVISOR_TOOL', None)
     env.update(extra_env or {})
     return subprocess.run(cmd, input=payload.encode('utf-8'), capture_output=True, env=env, timeout=30).stdout
 
@@ -502,13 +238,13 @@ def main():
             print(detail)
 
     def run_all(case):
-        _, payload, extra_env = case
-        return run(py_cmd, payload, extra_env), {v: run(cmd, payload, extra_env) for v, (cmd, _) in others.items()}
+        _, payload = case
+        return run(py_cmd, payload), {v: run(cmd, payload) for v, (cmd, _) in others.items()}
 
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(run_all, CASES))
 
-    for (name, _, _), (b, outputs) in zip(CASES, results):
+    for (name, _), (b, outputs) in zip(CASES, results):
         for version, a in outputs.items():
             ok = a == b and b.endswith(b'\n') and b.count(b'\n') == 1
             check(f'parity {version}: {name}', ok, f'      {version}: {a!r}\n      py: {b!r}', strip(b))
@@ -519,19 +255,11 @@ def main():
         if name in EXPECT:
             want = EXPECT[name].encode('utf-8')
             check(f'exact: {name}', b == want, f'      want: {want!r}\n      got : {b!r}', strip(b))
-        if name in EXPECT_ADVISOR:
-            m = re.search(r'advisor: (.*?)(?: \||$)', strip(b))
-            got = m[1] if m else None
-            check(f'advisor: {name}', got == EXPECT_ADVISOR[name],
-                  f'      want: {EXPECT_ADVISOR[name]!r}\n      got : {got!r}', strip(b))
         if name in EXPECT_CACHE:
             want_part = EXPECT_CACHE[name][0]
             got = next((p for p in strip(b).split(' | ') if p.startswith('cache ')), None)
             check(f'cache: {name}', got == want_part, f'      want: {want_part!r}\n      got : {got!r}', strip(b))
 
-    # The advisor part sits between effort and Ctx
-    line = strip(run(py_cmd, CASES[0][1]))
-    check('advisor placement', 'effort: medium | advisor: none selected | Ctx: 8%' in line, f'      got: {line}', line)
     # The cache part sits between Ctx and 5h
     line = strip(run(py_cmd, full(prompt_cache=warm(47 * 60))))
     check('cache placement', 'Ctx: 8% (15.5k/200k) | cache (' in line and ' · 47m) | 5h 62%' in line,

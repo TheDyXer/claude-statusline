@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Write};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -16,6 +17,14 @@ pub fn save(input: &Input) {
     save_limit(input, "five_hour", "five-hour-usage.txt");
 }
 
+/// Claude Code's config folder.
+fn config_dir() -> Option<PathBuf> {
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    config
+        .map(PathBuf::from)
+        .or_else(|| Some(std::env::home_dir()?.join(".claude")))
+}
+
 fn save_limit(input: &Input, name: &str, file: &str) -> Option<()> {
     let limit = input.rate_limits.as_ref()?.get(name)?;
     let used = format!("{:.1}", number(limit, "used_percentage")?);
@@ -25,7 +34,7 @@ fn save_limit(input: &Input, name: &str, file: &str) -> Option<()> {
     let ttl = ttl_seconds(cache.get("ttl").and_then(Value::as_str)?)?;
     let reply_at = number(cache, "expires_at")?.floor() as i64 - ttl;
 
-    let path = crate::advisor::config_dir()?.join(file);
+    let path = config_dir()?.join(file);
     let saved = match fs::read_to_string(&path) {
         Ok(saved) => saved,
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),

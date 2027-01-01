@@ -103,172 +103,10 @@ function Format-Cache {
     return "${dim}cache$reset $color($when $dot $(Format-Countdown -ResetsAt ($now + $left)))$reset"
 }
 
-function Test-Truthy {
-    param([string]$Value)
-    if (-not $Value) { return $false }
-    return @('1', 'true', 'yes', 'on') -ccontains $Value.Trim(" `t`r`n").ToLowerInvariant()
-}
-
-# Parsed settings file, or $null if it's missing, unreadable or not a JSON object
-function Read-SettingsFile {
-    param([string]$Path)
-    try {
-        if (-not [System.IO.File]::Exists($Path)) { return $null }
-        $text = [System.IO.File]::ReadAllText($Path)
-        if (-not $text.TrimStart(" `t`r`n").StartsWith('{')) { return $null }
-        return ($text | ConvertFrom-Json -ErrorAction Stop)
-    } catch { return $null }
-}
-
-# How much of the session transcript to read, from the end
-$tailBytes = 16 * 1024 * 1024
-$commandOutput = '<local-command-stdout>'
-$advisorOutput = $commandOutput + 'Advisor '
-$ordinal = [System.StringComparison]::Ordinal
-
-# The last $tailBytes of the transcript as lines, oldest first; $null if unreadable.
-# A line cut off by the start of the window is blanked. Reading one byte before the
-# window tells a cut-off line from one that starts exactly there.
-function Read-TranscriptTail {
-    param([string]$Path)
-    try {
-        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        try {
-            $size = $fs.Length
-            $start = [math]::Max([int64]0, $size - $tailBytes)
-            $begin = if ($start -gt 0) { $start - 1 } else { [int64]0 }
-            [void]$fs.Seek($begin, [System.IO.SeekOrigin]::Begin)
-            $buf = New-Object byte[] ($size - $begin)
-            $read = 0
-            while ($read -lt $buf.Length) {
-                $n = $fs.Read($buf, $read, $buf.Length - $read)
-                if ($n -le 0) { break }
-                $read += $n
-            }
-        } finally { $fs.Dispose() }
-    } catch { return $null }
-    $lines = $utf8.GetString($buf, 0, $read).Split([char]10)
-    if ($start -gt 0) { $lines[0] = '' }
-    return , $lines
-}
-
-# /advisor notes that mean the session runs without an advisor
-$noAdvisorNotes = @('runs without the advisor', 'runs without one', 'will not activate', 'will activate when')
-# What may follow the name in "Advisor set to <name>"
-$sessionSuffixes = @(' (this session only)', ' for this session')
-
-# The advisor this session last used, from its transcript: a model name, '' for none, or
-# $null if nothing in the last $tailBytes decides it. The newest decisive entry wins: an
-# advisor_tool entry (written when an advisor is turned on or off, and again after each
-# compaction), or /advisor output, which covers the time before the next reply. Its note about
-# the current conversation beats the new setting. The /advisor texts are from Claude Code
-# 2.1.288. A conversation with replies and neither has none. The advisorModel on replies says
-# nothing: it's there even when no advisor is on.
-function Get-TranscriptAdvisor {
-    param([string]$Path)
-    $lines = Read-TranscriptTail $Path
-    if ($null -eq $lines) { return $null }
-    $replied = $false
-    for ($i = $lines.Length - 1; $i -ge 0; $i--) {
-        $line = $lines[$i].TrimEnd([char]13)
-        if (-not $line.StartsWith('{', $ordinal)) { continue }
-        if (-not ($line.Contains('"type":"advisor_tool"') -or $line.Contains($advisorOutput) -or
-                $line.Contains('"subtype":"compact_boundary"') -or
-                (-not $replied -and $line.Contains('"type":"assistant"')))) { continue }
-        try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
-        if ($entry -isnot [System.Management.Automation.PSCustomObject]) { continue }
-        if ($entry.isSidechain -is [bool] -and $entry.isSidechain) { continue }
-        $tool = $entry.attachment
-        if ($entry.type -ceq 'attachment' -and $tool.type -ceq 'advisor_tool') {
-            if ($tool.available -is [bool] -and $tool.available -and $tool.model -is [string]) { return $tool.model }
-            return ''
-        }
-        if ($entry.type -ceq 'system' -and $entry.subtype -ceq 'compact_boundary') { return '' }
-        $message = $entry.message
-        if ($message -isnot [System.Management.Automation.PSCustomObject]) { continue }
-        if ($entry.type -ceq 'assistant' -and $message.model -cne '<synthetic>') { $replied = $true }
-        $content = $message.content
-        if ($entry.type -ceq 'user' -and $content -is [string] -and $content.StartsWith($advisorOutput, $ordinal)) {
-            $text = $content.Substring($commandOutput.Length)
-            $end = $text.IndexOf('</local-command-stdout>', $ordinal)
-            if ($end -ge 0) { $text = $text.Substring(0, $end) }
-            if ($text -cmatch 'keeps (.+?) as its advisor(?: model)? until') { return $Matches[1] }
-            foreach ($note in $noAdvisorNotes) { if ($text.Contains($note)) { return '' } }
-            if ($text.StartsWith('Advisor disabled', $ordinal)) { return '' }
-            if ($text.StartsWith('Advisor set to ', $ordinal)) {
-                $name = $text.Substring('Advisor set to '.Length).Split([char]10)[0]
-                foreach ($suffix in $sessionSuffixes) {
-                    $k = $name.IndexOf($suffix, $ordinal)
-                    if ($k -ge 0) { $name = $name.Substring(0, $k) }
-                }
-                return $name.Trim(" `t`r")
-            }
-        }
-    }
-    # The first line is blank when the window starts inside the file
-    if ($replied -and $lines[0]) { return '' }
-    return $null
-}
-
-# The advisor this session uses; $null or '' is off.
-# Claude Code doesn't send the advisor to status line scripts, and settings.json only holds
-# the last choice saved from any session. So the session's own transcript comes first, and
-# the settings files are the fallback (a new session before its first reply, or after /clear).
-function Get-SessionAdvisor {
-    param($Data)
-    if (Test-Truthy $env:CLAUDE_CODE_DISABLE_ADVISOR_TOOL) { return $null }
-    $path = $Data.transcript_path
-    if ($path -is [string] -and $path) {
-        $found = Get-TranscriptAdvisor $path
-        if ($null -ne $found) { return $found }
-    }
-    return Get-AdvisorSetting $Data
-}
-
 # Claude Code's config folder
 function Get-ConfigDir {
     if ($env:CLAUDE_CONFIG_DIR) { return $env:CLAUDE_CONFIG_DIR }
     return [System.IO.Path]::Combine([Environment]::GetFolderPath('UserProfile'), '.claude')
-}
-
-# advisorModel in Claude Code's settings order; $null means off.
-# The first file that has the key decides, even if its value is null.
-function Get-AdvisorSetting {
-    param($Data)
-    $paths = @()
-    $project = $Data.workspace.project_dir
-    if ($project -is [string] -and $project) {
-        $paths += [System.IO.Path]::Combine($project, '.claude', 'settings.local.json')
-        $paths += [System.IO.Path]::Combine($project, '.claude', 'settings.json')
-    }
-    $paths += [System.IO.Path]::Combine((Get-ConfigDir), 'settings.json')
-    foreach ($path in $paths) {
-        $settings = Read-SettingsFile $path
-        if ($null -eq $settings) { continue }
-        $prop = $settings.PSObject.Properties | Where-Object { $_.Name -ceq 'advisorModel' } | Select-Object -First 1
-        if (-not $prop) { continue }
-        if ($prop.Value -is [string]) {
-            $value = $prop.Value.Trim(" `t`r`n")
-            if ($value) { return $value }
-        }
-        return $null
-    }
-    return $null
-}
-
-# fable -> Fable, claude-opus-5-5 -> Opus 5.5, anything else as-is
-function Format-ModelId {
-    param([string]$Value)
-    $low = $Value.ToLowerInvariant()
-    if (@('fable', 'opus', 'sonnet', 'haiku') -ccontains $low) {
-        $family = $low; $version = ''
-    } elseif ($low -cmatch '^claude-([a-z]+)-([0-9]{1,2})(?:-([0-9]{1,2}))?(?:-[0-9]{8})?\z') {
-        $family = $Matches[1]; $version = " $($Matches[2])"
-        if ($Matches[3]) { $version += ".$($Matches[3])" }
-    } else {
-        return $Value
-    }
-    return $family.Substring(0, 1).ToUpperInvariant() + $family.Substring(1) + $version
 }
 
 function Format-Limit {
@@ -339,14 +177,7 @@ if ($data.effort -and $data.effort.level) {
     $parts.Add("${dim}effort:$reset $val")
 }
 
-# 3. Advisor (Claude Code doesn't send it, so read it from the transcript or settings)
-$advisor = Get-SessionAdvisor $data
-$val = if ($advisor) { "$boldCyan$(Format-ModelId $advisor)$reset" }
-       elseif (Test-Truthy $env:CLAUDE_CODE_DISABLE_ADVISOR_TOOL) { "${dim}off$reset" }
-       else { "${yellow}none selected$reset" }
-$parts.Add("${dim}advisor:$reset $val")
-
-# 4. Context window usage
+# 3. Context window usage
 $cw = $data.context_window
 if ($cw -and $null -ne $cw.used_percentage) {
     $pct = [double]$cw.used_percentage
@@ -360,11 +191,11 @@ if ($cw -and $null -ne $cw.used_percentage) {
     $parts.Add("${dim}Ctx:$reset $(Get-RawColor $pct)$pct%$reset$tokens")
 }
 
-# 5. Prompt cache: when it goes cold
+# 4. Prompt cache: when it goes cold
 $seg = Format-Cache $data.prompt_cache
 if ($seg) { $parts.Add($seg) }
 
-# 6 & 7. Rate limits (5-hour session + 7-day weekly)
+# 5 & 6. Rate limits (5-hour session + 7-day weekly)
 $rl = $data.rate_limits
 if ($rl) {
     $seg = Format-Limit -Name '5h' -Limit $rl.five_hour -Window 18000 -TimeFormat 'HH:mm'

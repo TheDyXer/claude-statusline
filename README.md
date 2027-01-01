@@ -1,6 +1,6 @@
 # claude-statusline
 
-A status line for [Claude Code](https://code.claude.com/docs/en/statusline) that shows your model, effort level, [advisor](https://code.claude.com/docs/en/advisor), context usage, when the [prompt cache](https://code.claude.com/docs/en/prompt-caching) goes cold, and your 5-hour and weekly usage limits.
+A status line for [Claude Code](https://code.claude.com/docs/en/statusline) that shows your model, effort level, context usage, when the [prompt cache](https://code.claude.com/docs/en/prompt-caching) goes cold, and your 5-hour and weekly usage limits.
 
 The usage limits are colored by **pace**, not just by how high the number is. They turn red when you're on track to run out before the limit resets. 60% used on the last day of the week is fine, but 45% on the first day is not.
 
@@ -26,7 +26,7 @@ Paste this into Claude Code:
 Install the status line from https://github.com/TheDyXer/claude-statusline for me:
 
 1. Version: Rust program
-   (If this says Python or PowerShell instead, download statusline.py or statusline.ps1 from https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/ in step 2, and read it before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line.)
+   (If this says Python or PowerShell instead, download statusline.py or statusline.ps1 from https://raw.githubusercontent.com/TheDyXer/claude-statusline/main/ in step 2, and read it before saving: it should only read JSON from stdin, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line.)
 2. Download the file for this machine from https://github.com/TheDyXer/claude-statusline/releases/latest/download/ into my Claude config folder (~/.claude, which is %USERPROFILE%\.claude on Windows). Save it as claude-statusline (claude-statusline.exe on Windows), and make it executable on macOS and Linux.
    - Windows: claude-statusline-windows-x86_64.exe
    - macOS: claude-statusline-macos-aarch64 (Apple silicon) or claude-statusline-macos-x86_64 (Intel)
@@ -41,7 +41,7 @@ Install the status line from https://github.com/TheDyXer/claude-statusline for m
 4. Badge label: none
    (If this says a name instead of "none", add --label NAME to the end of the command, or -Label NAME for PowerShell.)
 5. Test the command by piping in {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}}
-   It should print "Opus | advisor: none selected | Ctx: 12% (24k/200k)" with color codes. If I have an advisor set, it shows that model instead of "none selected". Show me the result.
+   It should print "Opus | Ctx: 12% (24k/200k)" with color codes. Show me the result.
 ```
 
 The status line appears after your next message. To show a badge, for example to tell a remote server apart from your own computer, change `Badge label: none` to a name before pasting. To switch from a script to the Rust program, paste the same prompt.
@@ -128,10 +128,10 @@ Update my Claude Code status line from https://github.com/TheDyXer/claude-status
      Windows: claude-statusline-windows-x86_64.exe
      macOS: claude-statusline-macos-aarch64 (Apple silicon) or claude-statusline-macos-x86_64 (Intel)
      Linux: claude-statusline-linux-x86_64 or claude-statusline-linux-aarch64
-   - Test it before changing anything: pipe in {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}}, with --label NAME if I had a label. It should print my label, the model, the advisor and "Ctx: 12% (24k/200k)". If there's no file for this machine or it doesn't work, change nothing and do step 4 instead.
+   - Test it before changing anything: pipe in {"model":{"display_name":"Opus"},"context_window":{"used_percentage":12,"total_input_tokens":24000,"context_window_size":200000}}, with --label NAME if I had a label. It should print my label, the model and "Ctx: 12% (24k/200k)". If there's no file for this machine or it doesn't work, change nothing and do step 4 instead.
    - Back up settings.json, then change only "command" in "statusLine" to <full path to>/claude-statusline (with .exe on Windows), with forward slashes and the same --label NAME. Keep everything else.
    - Leave statusline.py where it is, so I can go back. Show me the test result, the old command and the new one, and tell me that "claude-statusline update" updates it from now on. Then stop.
-4. If it runs statusline.ps1: if my copy is identical to the latest one, tell me it's already up to date and stop. Otherwise, read the new one before saving: it should only read JSON from stdin, this session's transcript and Claude Code's settings files, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line. Summarize what changed in a few lines. Back up my current script next to it as <name>.bak, then replace it. Don't change settings.json. Run its command with the same JSON as in step 3 piped in, and show me the result.
+4. If it runs statusline.ps1: if my copy is identical to the latest one, tell me it's already up to date and stop. Otherwise, read the new one before saving: it should only read JSON from stdin, keep weekly-usage.txt and five-hour-usage.txt in my Claude config folder, and print one line. Summarize what changed in a few lines. Back up my current script next to it as <name>.bak, then replace it. Don't change settings.json. Run its command with the same JSON as in step 3 piped in, and show me the result.
 ```
 
 This moves `statusline.py` to the Rust program and updates `statusline.ps1` in place. To stay on Python, add "Keep the Python script and update it as in step 4" to the end of the prompt.
@@ -145,7 +145,6 @@ Your badge label and other settings stay as they are, and your old script is kep
 | Badge (optional) | `server` | black on orange, only with `--label` / `-Label` |
 | Model | `Opus 5.5` | bold cyan |
 | Effort level | `effort: high` | `low` plain, `medium` blue, `high` bright blue, `xhigh` magenta, `max` bold bright magenta |
-| Advisor | `advisor: Fable 5.1` or `advisor: none selected` | model in bold cyan, `none selected` in yellow |
 | Context window | `Ctx: 8% (15.5k/200k)` | green below 50%, yellow 50–79%, red 80% and up |
 | Prompt cache | `cache (14:32 · 47m)` or `cache cold` | green, yellow in the last 20% of the cache's lifetime, `cold` in red |
 | 5-hour limit | `5h 62% (16:05 · 2h 05m)` | by pace (see below) |
@@ -162,28 +161,6 @@ The percentage is the share of the model's full context window, so it always mat
 ### The cache part
 
 It shows when the session's prompt cache goes cold, and how long that is from now. Once it's cold, your next message re-processes the whole conversation instead of reading it from the cache, which uses more of your limits or costs more. The cache's lifetime is 1 hour or 5 minutes. A 5-minute cache is yellow only in its last minute, so with the 30-second refresh you'll see yellow for a refresh or two. The switch to `cold` happens right on time, because Claude Code redraws the status line the moment a warm cache expires.
-
-### The advisor part
-
-The advisor part is always shown, and each session shows its own advisor. If you run `/advisor opus` in one session and `/advisor fable` in another, each line says what that session uses.
-
-Claude Code doesn't send the advisor to status line scripts, and `settings.json` only holds the last choice saved from any session. So the status line reads it from two places:
-
-1. **This session's transcript** (the file in `transcript_path`, last 16 MB). Claude Code adds an `advisor_tool` entry there when an advisor is turned on or off, and again after each compaction. A conversation with replies but no such entry has no advisor. `/advisor` also writes a message there right away, so a change shows up before the next reply. This covers `claude --advisor` sessions too, from the first reply on.
-2. **The settings files**, when the transcript doesn't say yet: a new session before its first reply, or right after `/clear`. These are checked in the same order Claude Code uses:
-   1. `.claude/settings.local.json` in the project
-   2. `.claude/settings.json` in the project
-   3. `~/.claude/settings.json`, or the folder in `CLAUDE_CONFIG_DIR`
-
-The line catches up within 30 seconds of a change. A short name like `fable` shows as `Fable`, and a full model ID like `claude-opus-5-5` shows as `Opus 5.5`.
-
-It shows `none selected` in yellow when the session's replies go out without an advisor, or when nothing sets one. That includes picking an advisor the main model can't use, since the replies then go out without it. When `CLAUDE_CODE_DISABLE_ADVISOR_TOOL` is set in the environment the status line runs in, advisors are turned off entirely and it shows a gray `off`.
-
-Sometimes `/advisor` saves a new choice but says the current conversation keeps its old advisor, or runs without one, until `/clear` or `/compact`. The line then shows what the conversation actually uses.
-
-Replies also carry an `advisorModel`, but it's there even when no advisor is on, so the status line ignores it.
-
-The `/advisor` messages come from Claude Code 2.1.288 and the transcript format from 2.1.358. If a later version changes them, this part can be wrong (most likely `none selected`) until the status line is updated too.
 
 ### The usage files
 
@@ -232,7 +209,7 @@ cargo test                          # the update command
 python tests/test_parity.py --show  # the status line
 ```
 
-The second test feeds 125 sample inputs to all three versions, at a fixed test time, with test settings files and session transcripts for the advisor part. It checks that the output matches byte for byte, and that the colors are the expected ones. It uses the newest build in `target/`, and `pwsh` if it's installed, or Windows PowerShell otherwise. Set `RUST_EXE` or `PS_EXE` to choose. A version that isn't there is skipped.
+The second test feeds 64 sample inputs to all three versions, at a fixed test time. It checks that the output matches byte for byte, and that the colors are the expected ones. It uses the newest build in `target/`, and `pwsh` if it's installed, or Windows PowerShell otherwise. Set `RUST_EXE` or `PS_EXE` to choose. A version that isn't there is skipped.
 
 To publish a release, change `version` in `Cargo.toml`, then push a tag with the same number, like `v1.0.1`. GitHub Actions tests and builds it for every system.
 

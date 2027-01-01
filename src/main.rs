@@ -7,7 +7,6 @@
 //! Keep in step with statusline.py and statusline.ps1: tests/test_parity.py checks that all
 //! three print identical output.
 
-mod advisor;
 mod update;
 mod week;
 
@@ -42,8 +41,6 @@ struct Input {
     context_window: Option<Value>,
     prompt_cache: Option<Value>,
     rate_limits: Option<Value>,
-    workspace: Option<Value>,
-    transcript_path: Option<Value>,
 }
 
 /// A non-empty string field of an object.
@@ -206,15 +203,6 @@ fn build(input: &Input, label: Option<&str>, now: i64) -> String {
         parts.push(format!("{DIM}effort:{RESET} {value}"));
     }
 
-    let value = if advisor::disabled() {
-        format!("{DIM}off{RESET}")
-    } else if let Some(name) = advisor::current(input) {
-        format!("{BOLD_CYAN}{}{RESET}", advisor::display_name(&name))
-    } else {
-        format!("{YELLOW}none selected{RESET}")
-    };
-    parts.push(format!("{DIM}advisor:{RESET} {value}"));
-
     parts.extend(input.context_window.as_ref().and_then(context_part));
     parts.extend(input.prompt_cache.as_ref().and_then(|c| cache_part(c, now)));
     if let Some(limits) = &input.rate_limits {
@@ -226,7 +214,10 @@ fn build(input: &Input, label: Option<&str>, now: i64) -> String {
 
     let line = parts.join(&format!("{DIM} | {RESET}"));
     match label {
-        Some(label) if !label.is_empty() => format!("{BADGE} {label} {RESET} {line}"),
+        Some(label) if !label.is_empty() => {
+            let space = if line.is_empty() { "" } else { " " };
+            format!("{BADGE} {label} {RESET}{space}{line}")
+        }
         _ => line,
     }
 }
